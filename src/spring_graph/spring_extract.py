@@ -1,0 +1,1045 @@
+"""Extract a deterministic knowledge graph from a Spring Boot repository."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import yaml
+
+from spring_graph import java_parser as jp
+from spring_graph.migrations import scan_migrations
+
+SKIP_DIRS = {"target", "build", "node_modules", ".git", ".springgraph"}
+INTERESTING_ANNOTATIONS = {
+    "RestController", "Controller", "Service", "Repository", "Component",
+    "Configuration", "Entity", "Embeddable", "ControllerAdvice",
+    "EnableWebSecurity",
+}
+MAPPING_ANNOTATIONS = {
+    "GetMapping": "GET", "PostMapping": "POST", "PutMapping": "PUT",
+    "DeleteMapping": "DELETE", "PatchMapping": "PATCH", "RequestMapping": None,
+}
+RELATION_ANNOTATIONS = {"OneToMany", "ManyToOne", "ManyToMany", "OneToOne"}
+REPOSITORY_BASES = {"JpaRepository", "CrudRepository", "PagingAndSortingRepository"}
+SECURITY_ACTIONS = {
+    "permitAll", "authenticated", "denyAll", "hasRole", "hasAuthority",
+    "hasAnyRole", "hasAnyAuthority", "anonymous", "fullyAuthenticated",
+    "rememberMe",
+}
+PRIMITIVE_TYPES = {
+    "String", "Long", "Integer", "int", "long", "boolean", "Boolean",
+    "double", "Double", "float", "Float", "byte", "Byte", "short", "Short",
+    "char", "Character", "void", "Object", "Class",
+}
+COLLECTION_TYPES = {"List", "Set", "Collection", "Map", "Optional", "Iterable"}
+SENSITIVE_KEY_PARTS = ("password", "secret", "key", "token")
+
+
+def _node_id(kind: str, qualified_name: str) -> str:
+    """Return the deterministic node id for a kind and qualified name."""
+    return hashlib.sha1(f"{kind}:{qualified_name}".encode("utf-8")).hexdigest()
+
+
+def _local(tag: str) -> str:
+    """Strip any XML namespace from a tag name."""
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+
+def ant_match(pattern: str, path: str) -> bool:
+    """Match a path against an Ant style pattern with **, * and {var}."""
+    pattern_parts = [part for part in pattern.split("/") if part != ""]
+    path_parts = [part for part in path.split("/") if part != ""]
+    if pattern == "/":
+        return path == "/"
+    if not pattern.startswith("/") and path.startswith("/"):
+        pattern_parts = [part for part in pattern.split("/") if part != ""]
+    memo: dict[tuple[int, int], bool] = {}
+
+    def segment_match(pattern_seg: str, path_seg: str) -> bool:
+        regex = ""
+        index = 0
+        while index < len(pattern_seg):
+            char = pattern_seg[index]
+            if char == "{":
+                end = pattern_seg.find("}", index)
+                if end == -1:
+                    regex += re.escape(char)
+                    index += 1
+                else:
+                    regex += "[^/]+"
+                    index = end + 1
+            elif char == "*":
+                regex += "[^/]*"
+                index += 1
+            elif char == "?":
+                regex += "[^/]"
+                index += 1
+            else:
+                regex += re.escape(char)
+                index += 1
+        return re.fullmatch(regex, path_seg) is not None
+
+    def match(pattern_index: int, path_index: int) -> bool:
+        key = (pattern_index, path_index)
+        if key in memo:
+            return memo[key]
+        if pattern_index == len(pattern_parts):
+            result = path_index == len(path_parts)
+        elif pattern_parts[pattern_index] == "**":
+            result = False
+            for skip in range(path_index, len(path_parts) + 1):
+                if match(pattern_index + 1, skip):
+                    result = True
+                    break
+        elif path_index >= len(path_parts):
+            result = False
+        elif segment_match(pattern_parts[pattern_index], path_parts[path_index]):
+            result = match(pattern_index + 1, path_index + 1)
+        else:
+            result = False
+        memo[key] = result
+        return result
+
+    return match(0, 0)
+
+
+def _join_paths(base: str, method_path: str) -> str:
+    """Join a class level path and a method level path."""
+    base = (base or "").strip()
+    method_path = (method_path or "").strip()
+    if not base and not method_path:
+        return "/"
+    if not base:
+        return method_path if method_path.startswith("/") else "/" + method_path
+    if not method_path:
+        return base if base.startswith("/") else "/" + base
+    combined = base.rstrip("/") + "/" + method_path.lstrip("/")
+    return combined if combined.startswith("/") else "/" + combined
+
+
+def _string_literals(text: str) -> list[str]:
+    """Return the string literal contents found in a text fragment."""
+    return re.findall(r'"((?:[^"\\]|\\.)*)"', text)
+
+
+def _mapping_paths(annotation: dict, node, source: bytes) -> list[str]:
+    """Return the path strings carried by a mapping annotation."""
+    named = annotation.get("named", {})
+    for key in ("value", "path"):
+        value = named.get(key)
+        if isinstance(value, str):
+            return [value]
+    positional = annotation.get("positional", [])
+    if positional and isinstance(positional[0], str):
+        return [positional[0]]
+    return _string_literals(jp.node_text(node, source))
+
+
+def _annotation_node(decl_node, source: bytes, name: str):
+    """Return the tree-sitter annotation node with the given name, or None."""
+    modifiers = jp.child_by_type(decl_node, "modifiers")
+    if modifiers is None:
+        return None
+    for child in modifiers.children:
+        if child.type in ("annotation", "marker_annotation"):
+            if jp._annotation_name(child, source) == name:
+                return child
+    return None
+
+
+def _redact(key: str, value: str) -> str:
+    """Replace the value with a marker when the key names a secret."""
+    lowered = key.lower()
+    if any(part in lowered for part in SENSITIVE_KEY_PARTS):
+        return "<redacted>"
+    return value
+
+
+def _sanitize_datasource_url(value: str) -> str:
+    """Keep only the host and database part of a JDBC URL."""
+    url = value.split("?", 1)[0].split(";", 1)[0].strip()
+    url = re.sub(r"://[^/@]+@", "://", url)
+    return url
+
+
+def _flatten_yaml(data, prefix: str, out: dict):
+    """Flatten nested YAML mappings into dotted keys."""
+    if isinstance(data, dict):
+        for key, value in data.items():
+            child_prefix = f"{prefix}.{key}" if prefix else str(key)
+            _flatten_yaml(value, child_prefix, out)
+    elif isinstance(data, list):
+        scalars = [item for item in data if not isinstance(item, (dict, list))]
+        if scalars and len(scalars) == len(data):
+            out[prefix] = ", ".join(_scalar_text(item) for item in scalars)
+        else:
+            for index, item in enumerate(data):
+                _flatten_yaml(item, f"{prefix}[{index}]", out)
+    else:
+        out[prefix] = _scalar_text(data)
+
+
+def _scalar_text(value) -> str:
+    """Render a YAML scalar as a plain string."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _find_line_for_key(lines: list[str], key: str) -> int:
+    """Find the line mentioning the last segment of a dotted key."""
+    segment = key.split(".")[-1].strip("[]0123456789")
+    for index, line in enumerate(lines):
+        if segment and segment in line:
+            return index + 1
+    return 1
+
+
+class _Graph:
+    """Mutable node and edge store with deterministic merging."""
+
+    def __init__(self):
+        self.nodes: dict[str, dict] = {}
+        self.edges: dict[tuple, dict] = {}
+
+    def add_node(self, kind, qualified_name, name, rel_file, line, extra):
+        """Add a node, merging table columns when the node already exists."""
+        node = {
+            "id": _node_id(kind, qualified_name),
+            "kind": kind,
+            "name": name,
+            "qualified_name": qualified_name,
+            "file": rel_file,
+            "line": line,
+            "extra": extra,
+        }
+        existing = self.nodes.get(node["id"])
+        if existing is not None:
+            if kind == "table":
+                merged = list(existing["extra"].get("columns", []))
+                for column in extra.get("columns", []):
+                    if column not in merged:
+                        merged.append(column)
+                existing["extra"]["columns"] = merged
+            return existing
+        self.nodes[node["id"]] = node
+        return node
+
+    def add_edge(self, src, dst, kind, extra=None):
+        """Add an edge, deduplicated on source, target, kind and extra."""
+        extra = extra or {}
+        key = (src, dst, kind, json.dumps(extra, sort_keys=True))
+        if key not in self.edges:
+            self.edges[key] = {"src": src, "dst": dst, "kind": kind, "extra": extra}
+
+    def sorted_nodes(self):
+        """Return nodes sorted by qualified name, then kind, then id."""
+        return sorted(self.nodes.values(),
+                      key=lambda item: (item["qualified_name"], item["kind"], item["id"]))
+
+    def sorted_edges(self):
+        """Return edges sorted by source, target, kind, then extra."""
+        return sorted(self.edges.values(),
+                      key=lambda item: (item["src"], item["dst"], item["kind"],
+                                        json.dumps(item["extra"], sort_keys=True)))
+
+
+class _ClassInfo:
+    """Parsed facts about one Java class or interface."""
+
+    def __init__(self, path: Path, rel: str, node, source: bytes):
+        self.path = path
+        self.rel = rel
+        self.node = node
+        self.source = source
+        self.info = jp.class_info(node, source)
+        self.simple = self.info["name"]
+        self.package = ""
+        self.annotations = self.info["annotation_names"]
+        self.methods: list[dict] = []
+        self.constructors: list[dict] = []
+        self.fields: dict[str, dict] = {}
+        self.field_order: list[str] = []
+
+
+def _collect_java_files(root: Path) -> list[Path]:
+    """Return the sorted list of Java files under a root, skipping build dirs."""
+    files = []
+    for path in sorted(root.rglob("*.java")):
+        rel_parts = path.relative_to(root).parts
+        if any(part in SKIP_DIRS for part in rel_parts):
+            continue
+        files.append(path)
+    return files
+
+
+def _collect_files(root: Path) -> list[str]:
+    """Return the sorted repo-relative paths of every scanned file."""
+    allowed = {".java", ".properties", ".yml", ".yaml", ".xml", ".sql"}
+    found = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(root).parts
+        if any(part in SKIP_DIRS for part in rel_parts):
+            continue
+        if path.name in ("pom.xml", "build.gradle"):
+            found.append(path.relative_to(root).as_posix())
+        elif path.suffix.lower() in allowed:
+            found.append(path.relative_to(root).as_posix())
+    return sorted(found)
+
+
+def _repository_entity(class_node, source: bytes):
+    """Return (base name, entity simple name) for a repository interface."""
+    for child in class_node.children:
+        if child.type == "extends_interfaces":
+            type_list = jp.child_by_type(child, "type_list")
+            items = type_list.children if type_list is not None else child.children
+            for item in items:
+                if item.type == "generic_type":
+                    base_node = jp.child_by_type(item, "type_identifier")
+                    base = jp.node_text(base_node, source) if base_node is not None else ""
+                    args_node = jp.child_by_type(item, "type_arguments")
+                    entity = ""
+                    if args_node is not None:
+                        for arg in args_node.children:
+                            if arg.type in ("type_identifier", "scoped_type_identifier"):
+                                entity = jp.node_text(arg, source).split(".")[-1]
+                                break
+                    return base, entity
+                if item.type == "type_identifier":
+                    return jp.node_text(item, source), ""
+    return None, None
+
+
+def _parse_pom(path: Path, rel: str, graph: _Graph):
+    """Record build coordinates from a pom.xml file."""
+    try:
+        root = ET.parse(path).getroot()
+    except ET.ParseError:
+        return
+    children = { _local(child.tag): child for child in root }
+    values: dict[str, str] = {}
+    if "groupId" in children and children["groupId"].text:
+        values["build.groupId"] = children["groupId"].text.strip()
+    if "artifactId" in children and children["artifactId"].text:
+        values["build.artifactId"] = children["artifactId"].text.strip()
+    if "version" in children and children["version"].text:
+        values["build.version"] = children["version"].text.strip()
+    parent = children.get("parent")
+    if parent is not None:
+        parent_children = {_local(child.tag): child for child in parent}
+        artifact = parent_children.get("artifactId")
+        version = parent_children.get("version")
+        if artifact is not None and artifact.text == "spring-boot-starter-parent":
+            if version is not None and version.text:
+                values["build.springBootVersion"] = version.text.strip()
+    properties = children.get("properties")
+    if properties is not None:
+        for child in properties:
+            name = _local(child.tag)
+            if name in ("java.version", "maven.compiler.release",
+                        "maven.compiler.source") and child.text:
+                values["build.javaVersion"] = child.text.strip()
+    dependencies = children.get("dependencies")
+    if dependencies is not None:
+        for dependency in dependencies:
+            if _local(dependency.tag) != "dependency":
+                continue
+            parts = {_local(child.tag): (child.text or "").strip()
+                     for child in dependency}
+            artifact = parts.get("artifactId", "")
+            if not artifact:
+                continue
+            coordinate = parts.get("groupId", "")
+            coordinate = f"{coordinate}:{artifact}" if coordinate else artifact
+            if parts.get("version"):
+                coordinate = f"{coordinate}:{parts['version']}"
+            values[f"build.dependency.{artifact}"] = coordinate
+    for key, value in values.items():
+        graph.add_node("config", key, key, rel, 1,
+                       {"value": value, "source": rel})
+
+
+def _parse_gradle(path: Path, rel: str, graph: _Graph):
+    """Record build coordinates from a build.gradle file with regexes."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    values: dict[str, str] = {}
+    group = re.search(r"^\s*group\s*=\s*['\"]([^'\"]+)['\"]", text, flags=re.M)
+    if group:
+        values["build.groupId"] = group.group(1)
+    version = re.search(r"^\s*version\s*=\s*['\"]([^'\"]+)['\"]", text, flags=re.M)
+    if version:
+        values["build.version"] = version.group(1)
+    boot = re.search(
+        r"id\s*\(?\s*['\"]org\.springframework\.boot['\"]\s*\)?\s*"
+        r"version\s+['\"]([^'\"]+)['\"]", text)
+    if boot:
+        values["build.springBootVersion"] = boot.group(1)
+    java_version = re.search(
+        r"languageVersion\s*=\s*JavaLanguageVersion\.of\(\s*(\d+)\s*\)", text)
+    if not java_version:
+        java_version = re.search(
+            r"sourceCompatibility\s*=\s*['\"]?(?:JavaVersion\.VERSION_|1\.)?(\d+)['\"]?",
+            text)
+    if java_version:
+        values["build.javaVersion"] = java_version.group(1)
+    for match in re.finditer(
+            r"(?:implementation|api|compileOnly|runtimeOnly|testImplementation)"
+            r"\s*\(?\s*['\"]([^'\"]+)['\"]", text):
+        coordinate = match.group(1)
+        parts = coordinate.split(":")
+        if len(parts) >= 2:
+            values[f"build.dependency.{parts[1]}"] = coordinate
+    for key, value in values.items():
+        graph.add_node("config", key, key, rel, 1,
+                       {"value": value, "source": rel})
+
+
+def _parse_properties(path: Path, rel: str, graph: _Graph):
+    """Record config nodes from an application properties file."""
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    for index, raw_line in enumerate(lines):
+        line = raw_line.strip()
+        if not line or line.startswith("#") or line.startswith("!"):
+            continue
+        if "=" in line:
+            key, value = line.split("=", 1)
+        elif ":" in line:
+            key, value = line.split(":", 1)
+        else:
+            continue
+        key = key.strip()
+        value = value.strip()
+        if key == "spring.datasource.url":
+            value = _sanitize_datasource_url(value)
+        value = _redact(key, value)
+        graph.add_node("config", key, key, rel, index + 1,
+                       {"value": value, "source": rel})
+
+
+def _parse_yaml_config(path: Path, rel: str, graph: _Graph):
+    """Record config nodes from an application YAML file."""
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8", errors="replace"))
+    except yaml.YAMLError:
+        return
+    if not isinstance(data, dict):
+        return
+    flat: dict[str, str] = {}
+    _flatten_yaml(data, "", flat)
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    for key, value in flat.items():
+        if key == "spring.datasource.url":
+            value = _sanitize_datasource_url(value)
+        value = _redact(key, value)
+        line = _find_line_for_key(lines, key)
+        graph.add_node("config", key, key, rel, line,
+                       {"value": value, "source": rel})
+
+
+def scan_repository(root: Path) -> dict:
+    """Scan a repository root and return nodes, edges, and files."""
+    root = Path(root)
+    graph = _Graph()
+    files = _collect_files(root)
+
+    java_files = _collect_java_files(root)
+    classes: list[_ClassInfo] = []
+    by_qn: dict[str, _ClassInfo] = {}
+    by_simple: dict[str, list[str]] = {}
+    for path in java_files:
+        rel = path.relative_to(root).as_posix()
+        tree, source = jp.parse_file(path)
+        package = jp.get_package(tree.root_node, source)
+        imports = jp.get_imports(tree.root_node, source)
+        import_map: dict[str, str] = {}
+        for item in imports:
+            if item.endswith(".*"):
+                continue
+            import_map[item.split(".")[-1]] = item
+        for class_node in jp.find_class_nodes(tree.root_node):
+            info = _ClassInfo(path, rel, class_node, source)
+            info.package = package
+            info.import_map = import_map  # type: ignore[attr-defined]
+            qualified = f"{package}.{info.simple}" if package else info.simple
+            info.qualified_name = qualified  # type: ignore[attr-defined]
+            for method_node in jp.find_methods(class_node, source):
+                if method_node.type == "constructor_declaration":
+                    params = jp.get_parameters(method_node, source)
+                    info.constructors.append({
+                        "node": method_node, "parameters": params,
+                        "line": jp.node_line(method_node),
+                    })
+                else:
+                    method = jp.method_info(method_node, source)
+                    method["node"] = method_node
+                    method["qualified_name"] = f"{qualified}.{method['name']}"
+                    info.methods.append(method)
+            for field_node in jp.find_fields(class_node, source):
+                for entry in jp.field_info(field_node, source):
+                    info.fields[entry["name"]] = entry
+                    info.field_order.append(entry["name"])
+            classes.append(info)
+            by_qn[qualified] = info
+            by_simple.setdefault(info.simple, []).append(qualified)
+
+    def resolve_type(simple: str, info: _ClassInfo):
+        """Resolve a simple type name to a qualified name in the repo."""
+        if not simple:
+            return None
+        if simple in PRIMITIVE_TYPES:
+            return None
+        if simple in info.import_map:
+            candidate = info.import_map[simple]
+            if candidate in by_qn:
+                return candidate
+        same_package = f"{info.package}.{simple}" if info.package else simple
+        if same_package in by_qn:
+            return same_package
+        candidates = by_simple.get(simple, [])
+        if len(candidates) == 1:
+            return candidates[0]
+        if candidates:
+            for candidate in candidates:
+                if candidate.startswith(info.package + "."):
+                    return candidate
+            return candidates[0]
+        return None
+
+    def resolve_simple(simple: str, package: str, import_map: dict):
+        """Resolve a simple name using a package and import map."""
+        if not simple or simple in PRIMITIVE_TYPES:
+            return None
+        if simple in import_map and import_map[simple] in by_qn:
+            return import_map[simple]
+        same_package = f"{package}.{simple}" if package else simple
+        if same_package in by_qn:
+            return same_package
+        candidates = by_simple.get(simple, [])
+        return candidates[0] if len(candidates) == 1 else None
+
+    endpoints: list[dict] = []
+    security_rules: list[dict] = []
+    calls_pending: list[tuple] = []
+
+    for info in classes:
+        source = info.source
+        qualified = info.qualified_name
+        is_repo = False
+        repo_entity_qn = None
+        if info.info["is_interface"]:
+            base, entity_simple = _repository_entity(info.node, source)
+            if base in REPOSITORY_BASES:
+                is_repo = True
+                if entity_simple:
+                    repo_entity_qn = resolve_type(entity_simple, info)
+        class_annotations = set(info.annotations)
+        class_transactional = "Transactional" in class_annotations
+        has_endpoint = any(
+            any(name in MAPPING_ANNOTATIONS for name in method["annotation_names"])
+            for method in info.methods)
+        has_job = any(
+            any(name in ("Scheduled", "EventListener")
+                for name in method["annotation_names"])
+            for method in info.methods)
+        has_bean = any("Bean" in method["annotation_names"]
+                       for method in info.methods)
+        emit_class = bool(class_annotations & INTERESTING_ANNOTATIONS) or is_repo \
+            or has_endpoint or has_job or has_bean or class_transactional
+        if not emit_class:
+            continue
+        superclass_qn = None
+        if info.info["superclass"]:
+            superclass_qn = resolve_type(info.info["superclass"], info) \
+                or info.info["superclass"]
+        interface_qns = []
+        for interface_name in info.info["interfaces"]:
+            interface_qns.append(resolve_type(interface_name, info)
+                                 or interface_name)
+        class_node = graph.add_node(
+            "class", qualified, info.simple, info.rel, info.info["line"],
+            {"annotations": list(info.annotations),
+             "superclass": superclass_qn,
+             "interfaces": interface_qns,
+             "transactional": class_transactional})
+        class_id = class_node["id"]
+        if superclass_qn and superclass_qn in by_qn:
+            graph.add_edge(class_id, _node_id("class", superclass_qn), "extends")
+        for interface_qn in interface_qns:
+            if interface_qn in by_qn:
+                graph.add_edge(class_id, _node_id("class", interface_qn),
+                               "implements")
+
+        class_mapping_path = ""
+        class_mapping = None
+        for annotation in info.info["annotations"]:
+            if annotation["name"] == "RequestMapping":
+                class_mapping = annotation
+                break
+        if class_mapping is not None:
+            paths = _mapping_paths(class_mapping,
+                                   _annotation_node(info.node, source,
+                                                    "RequestMapping"), source)
+            if paths:
+                class_mapping_path = paths[0]
+
+        entity_node = None
+        entity_id = None
+        table_name = None
+        if "Entity" in class_annotations:
+            table_ann = jp.get_annotation(info.node, source, "Table")
+            if table_ann is not None:
+                table_name = table_ann["named"].get("name") \
+                    or (table_ann["positional"][0]
+                        if table_ann["positional"] else None)
+            table_name = table_name or info.simple
+            entity_node = graph.add_node(
+                "entity", qualified, info.simple, info.rel, info.info["line"],
+                {"table": table_name})
+            entity_id = entity_node["id"]
+            columns: list[str] = []
+            for field_name in info.field_order:
+                field = info.fields[field_name]
+                field_annotations = {item["name"]: item
+                                     for item in field["annotations"]}
+                column_ann = field_annotations.get("Column")
+                if column_ann is not None:
+                    column_name = column_ann["named"].get("name") \
+                        or (column_ann["positional"][0]
+                            if column_ann["positional"] else None)
+                    if column_name:
+                        columns.append(column_name)
+            graph.add_node("table", table_name, table_name, info.rel,
+                           info.info["line"], {"columns": columns})
+            graph.add_edge(entity_id, _node_id("table", table_name), "maps_to")
+            for field_name in info.field_order:
+                field = info.fields[field_name]
+                for item in field["annotations"]:
+                    if item["name"] in RELATION_ANNOTATIONS:
+                        raw_type = jp.type_base(field["type"])
+                        target_simple = raw_type
+                        if raw_type in COLLECTION_TYPES:
+                            target_simple = jp.type_base(
+                                jp.generic_argument(field["type"]))
+                        target_qn = resolve_type(target_simple, info)
+                        if target_qn is not None:
+                            graph.add_edge(
+                                entity_id, _node_id("entity", target_qn),
+                                "relates_to", {"relation": item["name"]})
+                        break
+
+        if is_repo:
+            repo_node = graph.add_node(
+                "repository", qualified, info.simple, info.rel,
+                info.info["line"], {"entity": repo_entity_qn})
+            if repo_entity_qn is not None:
+                graph.add_edge(repo_node["id"],
+                               _node_id("entity", repo_entity_qn), "manages")
+
+        for method in info.methods:
+            method_qn = method["qualified_name"]
+            method_annotations = method["annotation_names"]
+            transactional = "Transactional" in method_annotations \
+                or class_transactional
+            method_node = graph.add_node(
+                "method", method_qn, method["name"], info.rel, method["line"],
+                {"annotations": list(method_annotations),
+                 "transactional": transactional})
+            method_id = method_node["id"]
+
+            mapping_name = None
+            mapping_ann = None
+            for annotation in method["annotations"]:
+                if annotation["name"] in MAPPING_ANNOTATIONS:
+                    mapping_name = annotation["name"]
+                    mapping_ann = annotation
+                    break
+            if mapping_name is not None:
+                http_method = MAPPING_ANNOTATIONS[mapping_name]
+                if mapping_name == "RequestMapping":
+                    named = mapping_ann["named"]
+                    raw_method = named.get("method")
+                    if isinstance(raw_method, str) and "." in raw_method:
+                        http_method = raw_method.split(".")[-1]
+                    elif isinstance(raw_method, str):
+                        http_method = raw_method
+                    else:
+                        http_method = "GET"
+                ann_node = _annotation_node(method["node"], source, mapping_name)
+                paths = _mapping_paths(mapping_ann, ann_node, source) \
+                    if ann_node is not None else []
+                method_path = paths[0] if paths else ""
+                full_path = _join_paths(class_mapping_path, method_path)
+                path_vars: list[str] = []
+                params: list[str] = []
+                for param in method["parameters"]:
+                    param_annotations = {item["name"]: item
+                                         for item in param["annotations"]}
+                    if "PathVariable" in param_annotations:
+                        ann = param_annotations["PathVariable"]
+                        name = ann["named"].get("value") \
+                            or ann["named"].get("name") \
+                            or (ann["positional"][0]
+                                if ann["positional"] else None) \
+                            or param["name"]
+                        path_vars.append(name)
+                    if "RequestParam" in param_annotations:
+                        ann = param_annotations["RequestParam"]
+                        name = ann["named"].get("value") \
+                            or ann["named"].get("name") \
+                            or (ann["positional"][0]
+                                if ann["positional"] else None) \
+                            or param["name"]
+                        params.append(name)
+                pre_authorize = None
+                pre_ann = jp.get_annotation(method["node"], source, "PreAuthorize")
+                if pre_ann is not None:
+                    if pre_ann["positional"]:
+                        pre_authorize = str(pre_ann["positional"][0])
+                    elif pre_ann["named"].get("value"):
+                        pre_authorize = str(pre_ann["named"]["value"])
+                endpoint_qn = f"{method_qn}:{http_method}:{full_path}"
+                endpoint_node = graph.add_node(
+                    "endpoint", endpoint_qn, method["name"], info.rel,
+                    method["line"],
+                    {"http_method": http_method, "path": full_path,
+                     "method": method["name"], "class": qualified,
+                     "path_vars": path_vars, "params": params,
+                     "pre_authorize": pre_authorize})
+                endpoints.append({
+                    "id": endpoint_node["id"], "http_method": http_method,
+                    "path": full_path,
+                })
+                graph.add_edge(endpoint_node["id"], method_id, "handles")
+
+            if "Scheduled" in method_annotations or "EventListener" in method_annotations:
+                if "Scheduled" in method_annotations:
+                    sched_ann = jp.get_annotation(method["node"], source,
+                                                  "Scheduled")
+                    schedule = None
+                    if sched_ann is not None:
+                        named = sched_ann["named"]
+                        for key in ("cron", "fixedRateString", "fixedDelayString",
+                                    "fixedRate", "fixedDelay"):
+                            if key in named:
+                                schedule = str(named[key])
+                                break
+                        if schedule is None and sched_ann["positional"]:
+                            schedule = str(sched_ann["positional"][0])
+                    job_kind = "scheduled"
+                else:
+                    schedule = None
+                    job_kind = "listener"
+                graph.add_node("job", method_qn, method["name"], info.rel,
+                               method["line"],
+                               {"schedule": schedule, "kind": job_kind})
+
+            if "Bean" in method_annotations and "Configuration" in class_annotations:
+                bean_ann = jp.get_annotation(method["node"], source, "Bean")
+                bean_name = method["name"]
+                if bean_ann is not None:
+                    named = bean_ann["named"]
+                    bean_name = named.get("name") or named.get("value") \
+                        or (bean_ann["positional"][0]
+                            if bean_ann["positional"] else None) \
+                        or method["name"]
+                    bean_name = str(bean_name)
+                bean_qn = f"{qualified}.{bean_name}"
+                return_type = method.get("return_type") or ""
+                bean_type = jp.type_base(return_type)
+                bean_node = graph.add_node(
+                    "bean", bean_qn, bean_name, info.rel, method["line"],
+                    {"type": bean_type, "config_class": qualified})
+                graph.add_edge(class_id, bean_node["id"], "defines_bean")
+                type_qn = resolve_type(bean_type, info)
+                if type_qn is not None:
+                    graph.add_edge(bean_node["id"],
+                                   _node_id("class", type_qn), "of_type")
+
+            query_ann = jp.get_annotation(method["node"], source, "Query")
+            if query_ann is not None:
+                sql = query_ann["named"].get("value") \
+                    or (query_ann["positional"][0]
+                        if query_ann["positional"] else None)
+                if isinstance(sql, str):
+                    for table in re.findall(
+                            r"\b(?:FROM|JOIN)\s+\"?([\w]+)\"?",
+                            sql, flags=re.I):
+                        graph.add_node("table", table, table, info.rel,
+                                       method["line"], {"columns": []})
+                        graph.add_edge(method_id, _node_id("table", table),
+                                       "queries_table", {"weak": True})
+
+        for constructor in info.constructors:
+            for param in constructor["parameters"]:
+                raw_type = jp.type_base(param["type"])
+                if raw_type in COLLECTION_TYPES:
+                    raw_type = jp.type_base(jp.generic_argument(param["type"]))
+                if not raw_type or raw_type in PRIMITIVE_TYPES:
+                    continue
+                target_qn = resolve_type(raw_type, info)
+                if target_qn is not None:
+                    graph.add_edge(class_id, _node_id("class", target_qn),
+                                   "injects")
+                else:
+                    graph.add_edge(class_id, _node_id("class", raw_type),
+                                   "injects", {"unresolved": True})
+        for field_name in info.field_order:
+            field = info.fields[field_name]
+            if not any(item["name"] == "Autowired"
+                       for item in field["annotations"]):
+                continue
+            raw_type = jp.type_base(field["type"])
+            if raw_type in COLLECTION_TYPES:
+                raw_type = jp.type_base(jp.generic_argument(field["type"]))
+            if not raw_type or raw_type in PRIMITIVE_TYPES:
+                continue
+            target_qn = resolve_type(raw_type, info)
+            if target_qn is not None:
+                graph.add_edge(class_id, _node_id("class", target_qn), "injects")
+            else:
+                graph.add_edge(class_id, _node_id("class", raw_type),
+                               "injects", {"unresolved": True})
+
+        for method in info.methods:
+            body = method.get("body")
+            if body is None:
+                continue
+            var_types: dict[str, str] = {}
+            for field_name, field in info.fields.items():
+                var_types[field_name] = jp.type_base(field["type"])
+            for constructor in info.constructors:
+                for param in constructor["parameters"]:
+                    var_types[param["name"]] = jp.type_base(param["type"])
+            for param in method["parameters"]:
+                var_types[param["name"]] = jp.type_base(param["type"])
+            for local in jp.find_all(body, "local_variable_declaration"):
+                local_type = ""
+                local_name = ""
+                for child in local.children:
+                    if child.type in ("type_identifier", "generic_type",
+                                      "array_type", "scoped_type_identifier",
+                                      "integral_type", "floating_point_type",
+                                      "boolean_type"):
+                        local_type = jp.node_text(child, source)
+                    elif child.type == "variable_declarator":
+                        ident = jp.child_by_type(child, "identifier")
+                        if ident is not None:
+                            local_name = jp.node_text(ident, source)
+                if local_name:
+                    var_types[local_name] = jp.type_base(local_type)
+            caller_id = _node_id("method", method["qualified_name"])
+            for invocation in jp.find_all(body, "method_invocation"):
+                name_node = invocation.child_by_field_name("name")
+                if name_node is None:
+                    continue
+                callee_name = jp.node_text(name_node, source)
+                object_node = invocation.child_by_field_name("object")
+                if object_node is None:
+                    if any(item["name"] == callee_name
+                           for item in info.methods):
+                        calls_pending.append(
+                            (caller_id, qualified, callee_name))
+                    continue
+                if object_node.type == "method_invocation":
+                    continue
+                target_qn = None
+                unresolved_label = None
+                if object_node.type == "identifier":
+                    object_text = jp.node_text(object_node, source)
+                    if object_text in var_types:
+                        type_simple = var_types[object_text]
+                        if type_simple in COLLECTION_TYPES:
+                            unresolved_label = object_text
+                        else:
+                            target_qn = resolve_type(type_simple, info)
+                            if target_qn is None:
+                                unresolved_label = type_simple
+                    elif object_text in by_simple:
+                        target_qn = by_simple[object_text][0] \
+                            if len(by_simple[object_text]) == 1 else None
+                        if target_qn is None:
+                            unresolved_label = object_text
+                    else:
+                        unresolved_label = object_text
+                elif object_node.type == "field_access":
+                    object_text = jp.node_text(object_node, source)
+                    parts = object_text.split(".")
+                    if parts[0] == "this" and len(parts) >= 2 \
+                            and parts[1] in var_types:
+                        type_simple = var_types[parts[1]]
+                        target_qn = resolve_type(type_simple, info)
+                        if target_qn is None:
+                            unresolved_label = type_simple
+                    elif parts[0] in var_types:
+                        type_simple = var_types[parts[0]]
+                        target_qn = resolve_type(type_simple, info)
+                        if target_qn is None:
+                            unresolved_label = type_simple
+                    elif parts[0] in by_simple:
+                        target_qn = by_simple[parts[0]][0]
+                    else:
+                        unresolved_label = object_text
+                elif object_node.type == "object_creation_expression":
+                    created = None
+                    for item in jp.walk(object_node):
+                        if item.type in ("type_identifier",
+                                         "scoped_type_identifier"):
+                            created = jp.node_text(item, source).split(".")[-1]
+                            break
+                    if created:
+                        target_qn = resolve_type(created, info)
+                        if target_qn is None:
+                            unresolved_label = created
+                    else:
+                        continue
+                else:
+                    continue
+                if target_qn is not None:
+                    calls_pending.append((caller_id, target_qn, callee_name))
+                elif unresolved_label:
+                    graph.add_edge(
+                        caller_id,
+                        _node_id("method",
+                                 f"{unresolved_label}.{callee_name}"),
+                        "calls", {"unresolved": True,
+                                  "callee": f"{unresolved_label}.{callee_name}"})
+
+        is_security = "EnableWebSecurity" in class_annotations or any(
+            method.get("return_type") and "SecurityFilterChain" in method["return_type"]
+            for method in info.methods)
+        if is_security:
+            for method in info.methods:
+                body = method.get("body")
+                if body is None:
+                    continue
+                for invocation in jp.find_all(body, "method_invocation"):
+                    name_node = invocation.child_by_field_name("name")
+                    if name_node is None:
+                        continue
+                    invoked = jp.node_text(name_node, source)
+                    if invoked not in ("requestMatchers", "anyRequest"):
+                        continue
+                    patterns: list[str] = []
+                    methods: list[str] = []
+                    if invoked == "anyRequest":
+                        patterns = ["/**"]
+                    else:
+                        args_node = jp.child_by_type(invocation, "argument_list")
+                        if args_node is not None:
+                            for child in args_node.children:
+                                if child.type == "string_literal":
+                                    patterns.append(
+                                        jp.node_text(child, source).strip('"'))
+                                elif child.type == "field_access":
+                                    field_text = jp.node_text(child, source)
+                                    if "." in field_text:
+                                        methods.append(field_text.split(".")[-1])
+                    parent = invocation.parent
+                    action = None
+                    if parent is not None and parent.type == "method_invocation":
+                        action_node = parent.child_by_field_name("name")
+                        if action_node is not None:
+                            candidate = jp.node_text(action_node, source)
+                            if candidate in SECURITY_ACTIONS:
+                                action = candidate
+                                args_node = jp.child_by_type(
+                                    parent, "argument_list")
+                                args = []
+                                if args_node is not None:
+                                    for child in args_node.children:
+                                        if child.type == "string_literal":
+                                            args.append(
+                                                jp.node_text(child, source)
+                                                .strip('"'))
+                                if args:
+                                    quoted = ", ".join(
+                                        f"'{arg}'" for arg in args)
+                                    action = f"{candidate}({quoted})"
+                    if action is None:
+                        continue
+                    if not methods:
+                        methods = ["*"]
+                    for pattern in patterns:
+                        method_part = methods[0] if methods else "*"
+                        rule_qn = f"{method_part} {pattern}:{action}"
+                        rule_node = graph.add_node(
+                            "security_rule", rule_qn, rule_qn, info.rel,
+                            jp.node_line(invocation),
+                            {"pattern": pattern, "action": action,
+                             "methods": methods})
+                        security_rules.append({
+                            "id": rule_node["id"], "pattern": pattern,
+                            "methods": methods,
+                        })
+
+    for caller_id, target_qn, callee_name in calls_pending:
+        callee_qn = f"{target_qn}.{callee_name}"
+        callee_id = _node_id("method", callee_qn)
+        if callee_id not in graph.nodes:
+            owner = by_qn.get(target_qn)
+            rel = owner.rel if owner is not None else ""
+            line = owner.info["line"] if owner is not None else 1
+            declared_in = None
+            if owner is not None:
+                declared_in = owner.info["superclass"] or (
+                    owner.info["interfaces"][0]
+                    if owner.info["interfaces"] else None)
+            graph.add_node("method", callee_qn, callee_name, rel, line,
+                           {"inherited": True, "declared_in": declared_in,
+                            "annotations": []})
+            if owner is not None:
+                base, _entity = _repository_entity(owner.node, owner.source)
+                owner_kind = "repository" if base in REPOSITORY_BASES else "class"
+                owner_id = _node_id(owner_kind, target_qn)
+                if owner_id in graph.nodes:
+                    graph.add_edge(callee_id, owner_id, "member_of")
+        graph.add_edge(caller_id, callee_id, "calls", {"callee": callee_qn})
+
+    for endpoint in endpoints:
+        for rule in security_rules:
+            if rule["methods"] and "*" not in rule["methods"] \
+                    and endpoint["http_method"] not in rule["methods"]:
+                continue
+            if ant_match(rule["pattern"], endpoint["path"]):
+                graph.add_edge(endpoint["id"], rule["id"], "secured_by")
+
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(root).parts
+        if any(part in SKIP_DIRS for part in rel_parts):
+            continue
+        rel = path.relative_to(root).as_posix()
+        if path.name == "pom.xml":
+            _parse_pom(path, rel, graph)
+        elif path.name == "build.gradle":
+            _parse_gradle(path, rel, graph)
+        elif path.name.startswith("application") \
+                and path.suffix.lower() == ".properties":
+            _parse_properties(path, rel, graph)
+        elif path.name.startswith("application") \
+                and path.suffix.lower() in (".yml", ".yaml"):
+            _parse_yaml_config(path, rel, graph)
+
+    migration_nodes, migration_edges = scan_migrations(root)
+    for node in migration_nodes:
+        graph.add_node(node["kind"], node["qualified_name"], node["name"],
+                       node["file"], node["line"], node["extra"])
+    for edge in migration_edges:
+        graph.add_edge(edge["src"], edge["dst"], edge["kind"], edge["extra"])
+
+    for node in graph.nodes.values():
+        if node["kind"] == "table":
+            node["extra"]["columns"] = sorted(node["extra"].get("columns", []))
+
+    return {"nodes": graph.sorted_nodes(), "edges": graph.sorted_edges(),
+            "files": files}

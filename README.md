@@ -1,0 +1,223 @@
+# spring-graph
+
+A deterministic, local-only knowledge graph for Spring Boot codebases, with a CLI, an MCP server, and an agent skill.
+
+Point it at a Spring Boot repo and ask questions like "which endpoints touch the payments table?" or "is this endpoint public?" and get answers with the exact call chain behind them. No LLM calls, no network at runtime, no vector store. The graph is built by parsing code with tree-sitter, stored in SQLite, and queried deterministically.
+
+## Why
+
+Coding agents are good at reading code, but they start every session from zero: they re-read files, re-derive the same architecture, and guess at which tables an endpoint touches. A knowledge graph gives them the facts up front.
+
+Existing tools in this space solve a different problem. Graphify builds a generic graph from any codebase with AST parsing, but it has no Spring semantics: it does not know what a bean is, which table an entity maps to, or whether an endpoint is public. jQAssistant can model Spring code in Neo4j, but it is a heavyweight governance tool built around a graph database server and Cypher queries, not something a coding agent can install in one line and query in plain language.
+
+spring-graph is the Spring-specific middle: it understands controllers, services, repositories, entities, beans, security rules, and migrations, and it ships as a skill and an MCP server so an agent can query it directly.
+
+## Quickstart
+
+```bash
+pipx install spring-graph
+cd your-spring-boot-app
+spring-graph scan .
+spring-graph ask "which endpoints touch table payments"
+```
+
+Scan once, then query as much as you like. The graph lives at `.springgraph/springgraph.db` inside the scanned repo.
+
+## Documentation
+
+Full docs live in [`docs/`](docs/index.md):
+
+- [Getting started](docs/getting-started.md): install, first scan, first questions.
+- [CLI reference](docs/cli-reference.md): every command, with flags and real example output.
+- [MCP reference](docs/mcp-reference.md): the ten MCP tools, their parameters, and client setup.
+- [Architecture](docs/architecture.md): how the parser, graph store, and query layer fit together.
+
+## Example
+
+The repo ships a small synthetic bookstore app under `tests/fixtures/demo-app/`. Scanning it looks like this:
+
+```text
+$ spring-graph scan tests/fixtures/demo-app
+Scanned 15 files.
+Graph written to tests/fixtures/demo-app/.springgraph/springgraph.db
+Nodes: 91, edges: 54
+Endpoints: 5, entities: 4, tables: 4, beans: 3
+Security rules: 3, migrations: 1
+```
+
+Ask questions:
+
+```text
+$ spring-graph trace GET /api/orders
+GET /api/orders -> OrderController.listOrders -> OrderService.findAll
+  -> OrderRepository.findAll -> OrderRepository -> Order -> table orders
+Tables: orders
+
+$ spring-graph table orders
+GET /api/orders via OrderController.listOrders, OrderService.findAll, OrderRepository.findAll
+POST /api/orders via OrderController.createOrder, OrderService.placeOrder,
+  CustomerRepository.findById, OrderRepository.save
+GET /api/orders/search via OrderController.searchOrders, OrderService.findByStatus,
+  OrderRepository.findByStatus
+GET /api/orders/{id} via OrderController.getOrder, OrderService.findById,
+  OrderRepository.findById
+
+$ spring-graph security
+* /** -> authenticated
+  GET /api/orders
+  GET /api/orders/search
+  GET /api/orders/{id}
+* /api/public/** -> permitAll (public)
+  GET /api/public/info
+POST /api/orders/** -> hasRole('ADMIN')
+  POST /api/orders
+
+$ spring-graph ask "which endpoints touch table orders"
+4 endpoint(s) touch table orders: GET /api/orders, POST /api/orders,
+  GET /api/orders/search, GET /api/orders/{id}.
+Equivalent command: spring-graph endpoints --table orders
+
+$ spring-graph ask "is GET /api/public/info public"
+Yes, GET /api/public/info is public. It matches the rule for /api/public/**.
+Equivalent command: spring-graph security
+```
+
+Every command also supports `--json` for scripts and agents.
+
+## What the graph contains
+
+The parser is deterministic tree-sitter Java, plus config and migration parsing:
+
+- **Classes** with Spring annotations: `@RestController`, `@Controller`, `@Service`, `@Repository`, `@Component`, `@Configuration`, `@Entity`, `@Embeddable`, `@ControllerAdvice`, `@EnableWebSecurity`.
+- **Endpoints**: HTTP method, full path (class plus method mapping), path variables, request params, `@PreAuthorize` values.
+- **Injection**: constructor parameters and `@Autowired` fields, resolved to in-repo types when possible, otherwise recorded as unresolved, never guessed.
+- **Calls**: method calls resolved through fields, parameters, and locals where possible. Calls to inherited Spring Data methods (`findAll`, `save`, `findById`) are recorded as inherited method nodes so traces reach the repository.
+- **Repositories**: interfaces extending `JpaRepository` and friends, linked to their entity. Native `@Query` SQL is scanned for table names as weak edges.
+- **Entities**: `@Table` and `@Column` mappings, relationships (`@OneToMany`, `@ManyToOne`, and the rest) as entity to entity edges.
+- **Beans**: `@Bean` methods in `@Configuration` classes, linked to their config class and return type.
+- **Security**: `SecurityFilterChain` beans with `requestMatchers` chains (including the lambda style), `@PreAuthorize` and `@Secured` on methods. Rules are matched to endpoints with Ant-style patterns, and each endpoint is shown under its most specific matching rule, which mirrors how Spring applies the first matching rule.
+- **Config**: `application.properties` and `application.yml`, including profile variants. Secret values (any key containing password, secret, key, or token) are stored as `<redacted>`.
+- **Migrations**: Flyway SQL (`CREATE TABLE`, `ALTER TABLE`, `CREATE INDEX`, `DROP TABLE`) and Liquibase XML/YAML changelogs (`createTable`, `addColumn`, `dropTable`), in version order.
+- **Build**: `pom.xml` and `build.gradle` (group, artifact, version, Spring Boot version, Java version, key dependencies).
+
+## CLI reference
+
+```text
+spring-graph scan <path> [--db]     scan a repo and build the graph
+spring-graph endpoints [--table X]  list endpoints, optionally those touching a table
+spring-graph trace <METHOD> <PATH>  trace an endpoint to the tables it touches
+spring-graph table <name>          list endpoints touching a table
+spring-graph beans [--name X]      list beans, optionally filtered by name
+spring-graph entities              list entities and their tables
+spring-graph security              list security rules and their endpoints
+spring-graph migrations            list migrations and the tables they change
+spring-graph stats                 counts: files, nodes, edges, endpoints, tables
+spring-graph search <text>         full-text search over the graph
+spring-graph ask "<question>"      answer a common question in plain language
+spring-graph mcp [--db]            start the MCP server on stdio
+spring-graph install               install the skill into your coding agents
+spring-graph --version             print the version
+```
+
+`ask` is a keyword router for common questions. It is not language understanding: the tool is deterministic, and the agent does the language understanding through the MCP tools. When `ask` cannot match a question, it prints the structured command to run instead.
+
+## MCP server
+
+The server speaks MCP over stdio and exposes ten tools, each returning JSON:
+
+| Tool | Answers |
+| --- | --- |
+| `list_endpoints` | Which endpoints exist, optionally those touching a table |
+| `trace_endpoint` | Which tables an endpoint touches, with the call chain |
+| `find_table_users` | Which endpoints touch a table |
+| `list_beans` | Which beans exist |
+| `find_bean_injectors` | Who injects a bean |
+| `list_entities` | Which entities exist and their tables |
+| `security_rules` | Which endpoints are public and which are secured |
+| `list_migrations` | Which migrations exist and what they change |
+| `search_graph` | Full-text search over the graph |
+| `graph_stats` | Overview counts |
+
+### Claude Code
+
+```bash
+spring-graph scan .
+claude mcp add spring-graph -- spring-graph mcp
+```
+
+Or add this to your MCP config:
+
+```json
+{
+  "mcpServers": {
+    "spring-graph": {
+      "command": "spring-graph",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+The server uses the graph in the current directory (`.springgraph/springgraph.db`), or the path in `SPRING_GRAPH_DB`. Run `spring-graph scan` first, then start the agent in the same directory.
+
+### Cursor, Codex, Gemini CLI
+
+Use the same `mcpServers` block in the MCP config for your agent. The server is transport-agnostic stdio, so any MCP-capable client can use it.
+
+## Agent skill
+
+```bash
+spring-graph install
+```
+
+This copies `SKILL.md` into the skill directories for Claude Code, Cursor, Codex, and Gemini CLI, and prints the MCP config and the `claude mcp add` command. The skill tells the agent the workflow (scan first, then query), maps common questions to the right MCP tool, and includes a worked example.
+
+## Architecture
+
+```text
+Spring Boot repo
+    |
+    v
+spring_extract (tree-sitter Java + config + migrations)
+    |  nodes and edges, deterministic ids
+    v
+graph (SQLite + FTS5, .springgraph/springgraph.db)
+    |
+    +--> query (trace, table users, security, ask)
+    |       |
+    |       +--> cli (spring-graph)
+    |       |
+    |       +--> mcp_server (FastMCP, stdio, 10 tools)
+    |
+    +--> skill (SKILL.md, installed per agent)
+```
+
+The graph is rebuilt from scratch on every scan, so it never drifts from the code. Node ids are a hash of kind plus qualified name, which keeps scans deterministic.
+
+## How it differs
+
+- **Graphify**: generic AST graph for any language, no Spring semantics, no security rules, no migration awareness. spring-graph trades breadth for Spring depth.
+- **jQAssistant**: Neo4j-backed architecture governance with Cypher queries, aimed at humans enforcing rules. spring-graph is a local SQLite file aimed at agents asking questions.
+- **Spring Actuator / runtime tools**: those show a running app. spring-graph is static: it works on code that has never run.
+
+## Known limitations
+
+- Call resolution is best effort. Calls through reflection, lambdas passed as arguments, and dynamic proxies are recorded as unresolved, not guessed.
+- Security rule matching uses the most specific matching rule, which approximates Spring declaration order. In the usual case (a narrow rule plus a catch-all) the result is the same.
+- Liquibase YAML parsing covers the common changelog shapes (`changeSet`, `createTable`, `addColumn`, `dropTable`, `createIndex`). Unusual YAML constructs are skipped rather than misread.
+- The graph is a static picture. It does not know runtime profiles, conditional beans, or which code actually runs.
+- SQLite is single-writer. That fits a local tool, but do not point two writers at one database file.
+
+## Development
+
+```bash
+python -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+.venv/bin/python -m pytest
+```
+
+Tests use only the synthetic bookstore app under `tests/fixtures/demo-app/` and inline temp files. See `CONTRIBUTING.md` for the ground rules.
+
+## License
+
+Apache License, Version 2.0. See `LICENSE`.
