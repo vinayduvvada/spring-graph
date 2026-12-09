@@ -18,3 +18,7 @@ htmlcov/
 .idea/
 .vscode/
 *.DS_Store
+
+# VS Code agent runtime (Copilot App Modernization hooks)
+.github/modernize/
+PyPI-Recovery-Codes-duvvadavinayc-2026-12-09T02_06_54.516166.txt
