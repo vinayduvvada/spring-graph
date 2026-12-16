@@ -155,6 +155,8 @@ def list_entities_tool(db: str | None = None) -> list:
     description=(
         "List the HTTP security rules in the scanned codebase: which URL "
         "patterns are public, which need a role, and the fallback rule. "
+        "Rules that only apply under a condition, such as a Spring "
+        "profile, carry that condition. "
         "Use this, together with trace_endpoint, when the question asks "
         "whether an endpoint is public or which role it requires."
     ),

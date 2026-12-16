@@ -130,6 +130,8 @@ POST /api/orders/** -> hasRole('ADMIN')
   POST /api/orders
 ```
 
+Rules inside an if/else branch, such as a prod/dev split on `environment.matchesProfiles("prod")`, carry the branch condition next to the rule, so the two branches never look like overlapping rules. The condition is shown in brackets, for example `hasRole('ADMIN') [prod only]` for the then branch and `permitAll (public) [not prod]` for the else branch. Rules with no enclosing if have no condition. The same condition appears in `--json` output and in the `security_rules` MCP tool.
+
 ## migrations
 
 ```bash

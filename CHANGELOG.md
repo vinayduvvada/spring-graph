@@ -8,7 +8,13 @@ All notable changes to spring-graph are recorded here. The format follows Keep a
 
 - Documentation folder (`docs/`) with getting started, CLI reference, MCP reference, and architecture pages.
 
-## [0.1.0] - 2026-12-05
+## [0.1.1] - 2026-12-08
+
+### Fixed
+
+- Security rules inside an if/else branch, such as a prod/dev split on `environment.matchesProfiles("prod")`, no longer look like overlapping rules. Each rule now records its branch condition (for example `prod only` or `not prod`), and the `security` command, the `security_rules` MCP tool, and the `ask` answer show it next to the rule.
+
+## [0.1.0] - 2026-12-07
 
 ### Added
 

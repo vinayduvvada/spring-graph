@@ -37,6 +37,127 @@ PRIMITIVE_TYPES = {
 }
 COLLECTION_TYPES = {"List", "Set", "Collection", "Map", "Optional", "Iterable"}
 SENSITIVE_KEY_PARTS = ("password", "secret", "key", "token")
+CONDITION_TEXT_LIMIT = 120
+
+
+def _node_contains(ancestor, node) -> bool:
+    """Return True when the node sits inside the ancestor's byte range."""
+    return (ancestor.start_byte <= node.start_byte
+            and node.end_byte <= ancestor.end_byte)
+
+
+def _profile_condition_from_call(call, source):
+    """Return a profile condition for a matchesProfiles call, or None."""
+    name_node = call.child_by_field_name("name")
+    if name_node is None:
+        return None
+    if jp.node_text(name_node, source) != "matchesProfiles":
+        return None
+    profiles = []
+    args_node = jp.child_by_type(call, "argument_list")
+    if args_node is not None:
+        for child in args_node.children:
+            if child.type == "string_literal":
+                profiles.append(jp.node_text(child, source).strip('"'))
+    if not profiles:
+        return None
+    return {"kind": "profile", "profiles": profiles, "negated": False}
+
+
+def _parse_condition_expr(expr, source):
+    """Turn one if condition expression into a condition dict."""
+    negated = False
+    node = expr
+    if node.type == "parenthesized_expression":
+        named = [child for child in node.children if child.is_named]
+        if named:
+            node = named[0]
+    if node.type == "unary_expression":
+        children = node.children
+        if children and jp.node_text(children[0], source) == "!":
+            negated = True
+            named = [child for child in children if child.is_named]
+            if named:
+                node = named[0]
+    if node.type == "method_invocation":
+        parsed = _profile_condition_from_call(node, source)
+        if parsed is not None:
+            parsed["negated"] = negated
+            return parsed
+    text = jp.node_text(node, source).strip()
+    if len(text) > CONDITION_TEXT_LIMIT:
+        text = text[:CONDITION_TEXT_LIMIT].rstrip() + "..."
+    return {"kind": "text", "text": text, "negated": negated}
+
+
+def _resolve_profile_variable(name, method_body, source):
+    """Resolve a boolean local assigned from matchesProfiles, or None."""
+    if method_body is None:
+        return None
+    for declarator in jp.find_all(method_body, "variable_declarator"):
+        name_node = declarator.child_by_field_name("name")
+        if name_node is None:
+            continue
+        if jp.node_text(name_node, source) != name:
+            continue
+        value = declarator.child_by_field_name("value")
+        if value is None:
+            continue
+        parsed = _parse_condition_expr(value, source)
+        if parsed.get("kind") == "profile":
+            return parsed
+        return None
+    return None
+
+
+def _enclosing_conditions(node, method_body, source):
+    """Return condition dicts for each if enclosing the node.
+
+    Conditions run outermost first. A rule in the else branch gets the
+    condition negated, so if (prod) records prod for the then branch
+    and not prod for the else branch.
+    """
+    conditions = []
+    current = node.parent
+    chain = []
+    while current is not None:
+        chain.append(current)
+        current = current.parent
+    for ancestor in reversed(chain):
+        if ancestor.type != "if_statement":
+            continue
+        condition_node = ancestor.child_by_field_name("condition")
+        consequence = ancestor.child_by_field_name("consequence")
+        alternative = ancestor.child_by_field_name("alternative")
+        in_consequence = (consequence is not None
+                          and _node_contains(consequence, node))
+        in_alternative = (alternative is not None
+                          and _node_contains(alternative, node))
+        if not in_consequence and not in_alternative:
+            continue
+        if condition_node is None:
+            continue
+        inner = None
+        for child in condition_node.children:
+            if child.is_named:
+                inner = child
+                break
+        if inner is None:
+            continue
+        if inner.type == "identifier":
+            resolved = _resolve_profile_variable(
+                jp.node_text(inner, source), method_body, source)
+            if resolved is not None:
+                parsed = resolved
+            else:
+                parsed = _parse_condition_expr(inner, source)
+        else:
+            parsed = _parse_condition_expr(inner, source)
+        if in_alternative:
+            parsed = dict(parsed)
+            parsed["negated"] = not parsed.get("negated", False)
+        conditions.append(parsed)
+    return conditions
 
 
 def _node_id(kind: str, qualified_name: str) -> str:
@@ -966,6 +1087,7 @@ def scan_repository(root: Path) -> dict:
                                     action = f"{candidate}({quoted})"
                     if action is None:
                         continue
+                    conditions = _enclosing_conditions(invocation, body, source)
                     if not methods:
                         methods = ["*"]
                     for pattern in patterns:
@@ -975,7 +1097,8 @@ def scan_repository(root: Path) -> dict:
                             "security_rule", rule_qn, rule_qn, info.rel,
                             jp.node_line(invocation),
                             {"pattern": pattern, "action": action,
-                             "methods": methods})
+                             "methods": methods,
+                             "conditions": conditions})
                         security_rules.append({
                             "id": rule_node["id"], "pattern": pattern,
                             "methods": methods,

@@ -21,4 +21,7 @@ htmlcov/
 
 # VS Code agent runtime (Copilot App Modernization hooks)
 .github/modernize/
-PyPI-Recovery-Codes-duvvadavinayc-2026-12-09T02_06_54.516166.txt
+
+# Credentials, never commit
+PyPI-Recovery-Codes-*.txt
+*recovery-codes*.txt

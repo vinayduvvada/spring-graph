@@ -58,7 +58,7 @@ The graph is two SQLite tables (`nodes`, `edges`) plus an FTS5 table for search.
 
 ## Security matching
 
-Security rules come from `SecurityFilterChain` beans and method annotations (`@PreAuthorize`, `@Secured`). Each endpoint is shown under its most specific matching rule only, which mirrors how Spring applies the first matching rule. In the usual case (a narrow rule plus a catch-all) the result is the same as Spring's declaration order.
+Security rules come from `SecurityFilterChain` beans and method annotations (`@PreAuthorize`, `@Secured`). Each endpoint is shown under its most specific matching rule only, which mirrors how Spring applies the first matching rule. In the usual case (a narrow rule plus a catch-all) the result is the same as Spring's declaration order. Rules inside an if/else branch record the branch condition: a `matchesProfiles("prod")` check becomes `prod only` for the then branch and `not prod` for the else branch, and any other condition is recorded as its source text. The condition is shown next to the rule in the `security` command, in `--json` output, and in the `security_rules` MCP tool.
 
 ## Config and secrets
 
@@ -69,4 +69,4 @@ Security rules come from `SecurityFilterChain` beans and method annotations (`@P
 - Call resolution is best effort, as described above.
 - Security matching uses the most specific rule, which approximates Spring declaration order.
 - Liquibase YAML parsing covers the common changelog shapes (`changeSet`, `createTable`, `addColumn`, `dropTable`, `createIndex`). Unusual YAML constructs are skipped rather than misread.
-- The graph is a static picture. It does not know runtime profiles, conditional beans, or which code actually runs.
+- The graph is a static picture. It does not know runtime profiles, conditional beans, or which code actually runs. The one exception is security rules, which record the branch condition of an enclosing if, such as a Spring profile check.

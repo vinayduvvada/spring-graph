@@ -95,7 +95,7 @@ The parser is deterministic tree-sitter Java, plus config and migration parsing:
 - **Repositories**: interfaces extending `JpaRepository` and friends, linked to their entity. Native `@Query` SQL is scanned for table names as weak edges.
 - **Entities**: `@Table` and `@Column` mappings, relationships (`@OneToMany`, `@ManyToOne`, and the rest) as entity to entity edges.
 - **Beans**: `@Bean` methods in `@Configuration` classes, linked to their config class and return type.
-- **Security**: `SecurityFilterChain` beans with `requestMatchers` chains (including the lambda style), `@PreAuthorize` and `@Secured` on methods. Rules are matched to endpoints with Ant-style patterns, and each endpoint is shown under its most specific matching rule, which mirrors how Spring applies the first matching rule.
+- **Security**: `SecurityFilterChain` beans with `requestMatchers` chains (including the lambda style), `@PreAuthorize` and `@Secured` on methods. Rules are matched to endpoints with Ant-style patterns, and each endpoint is shown under its most specific matching rule, which mirrors how Spring applies the first matching rule. Rules inside an if/else branch record the branch condition, so a prod/dev split on `matchesProfiles("prod")` shows as `prod only` for the then branch and `not prod` for the else branch.
 - **Config**: `application.properties` and `application.yml`, including profile variants. Secret values (any key containing password, secret, key, or token) are stored as `<redacted>`.
 - **Migrations**: Flyway SQL (`CREATE TABLE`, `ALTER TABLE`, `CREATE INDEX`, `DROP TABLE`) and Liquibase XML/YAML changelogs (`createTable`, `addColumn`, `dropTable`), in version order.
 - **Build**: `pom.xml` and `build.gradle` (group, artifact, version, Spring Boot version, Java version, key dependencies).
@@ -172,6 +172,10 @@ spring-graph install
 
 This copies `SKILL.md` into the skill directories for Claude Code, Cursor, Codex, and Gemini CLI, and prints the MCP config and the `claude mcp add` command. The skill tells the agent the workflow (scan first, then query), maps common questions to the right MCP tool, and includes a worked example.
 
+## VS Code extension
+
+There is a VS Code extension in `vscode-extension/` that puts the graph in the editor: a sidebar with endpoints, tables, beans, and security rules, command palette commands, a `@spring-graph` chat participant, five language model tools for Copilot agent mode, and the MCP server registered automatically. It shells out to the local `spring-graph` CLI, so install the CLI first with `pipx install spring-graph`. See `vscode-extension/README.md` for the full guide, and `vscode-extension/MANUAL-TEST.md` for the manual test checklist. The extension is not published to the Marketplace yet; install the built `.vsix` from the extension folder until then.
+
 ## Architecture
 
 ```text
@@ -205,7 +209,7 @@ The graph is rebuilt from scratch on every scan, so it never drifts from the cod
 - Call resolution is best effort. Calls through reflection, lambdas passed as arguments, and dynamic proxies are recorded as unresolved, not guessed.
 - Security rule matching uses the most specific matching rule, which approximates Spring declaration order. In the usual case (a narrow rule plus a catch-all) the result is the same.
 - Liquibase YAML parsing covers the common changelog shapes (`changeSet`, `createTable`, `addColumn`, `dropTable`, `createIndex`). Unusual YAML constructs are skipped rather than misread.
-- The graph is a static picture. It does not know runtime profiles, conditional beans, or which code actually runs.
+- The graph is a static picture. It does not know runtime profiles, conditional beans, or which code actually runs. The one exception is security rules, which record the branch condition of an enclosing if, such as a Spring profile check.
 - SQLite is single-writer. That fits a local tool, but do not point two writers at one database file.
 
 ## Development

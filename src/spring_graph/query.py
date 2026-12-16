@@ -492,6 +492,32 @@ def list_entities(conn: sqlite3.Connection) -> list[dict]:
     return entities
 
 
+def _condition_part(condition: dict) -> str:
+    """Render one stored condition dict as a short phrase."""
+    if condition.get("kind") == "profile":
+        profiles = condition.get("profiles") or []
+        if len(profiles) == 1:
+            text = profiles[0]
+        else:
+            text = " or ".join(profiles)
+        if condition.get("negated"):
+            if len(profiles) == 1:
+                return f"not {text}"
+            return f"not ({text})"
+        return f"{text} only"
+    text = condition.get("text") or ""
+    if condition.get("negated"):
+        return f"not ({text})"
+    return text
+
+
+def condition_label(conditions) -> str | None:
+    """Render stored conditions as a short phrase, or None when empty."""
+    if not conditions:
+        return None
+    return " and ".join(_condition_part(item) for item in conditions)
+
+
 def _rule_matches_endpoint(rule: dict, endpoint: dict) -> bool:
     """Check whether a security rule applies to an endpoint."""
     extra = rule.get("extra") or {}
@@ -533,6 +559,8 @@ def security_rules(conn: sqlite3.Connection) -> list[dict]:
         view["action"] = extra.get("action")
         view["methods"] = extra.get("methods") or []
         view["public"] = extra.get("action") == "permitAll"
+        view["conditions"] = extra.get("conditions") or []
+        view["condition"] = condition_label(view["conditions"])
         view["endpoints"] = []
         rules.append(view)
     for endpoint in endpoints:
@@ -683,6 +711,8 @@ def ask(conn: sqlite3.Connection, question: str) -> dict:
             answer = (f"No, {http_method} {path} is not public. "
                       f"It is secured by the rule for {rule['pattern']} "
                       f"({rule['action']}).")
+        if rule is not None and rule.get("condition"):
+            answer += f" [{rule['condition']}]"
         return {
             "intent": "endpoint_public",
             "answer": answer,

@@ -27,7 +27,7 @@ from spring_graph.query import (
     trace_endpoint,
 )
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 
 
 def _default_db() -> Path:
@@ -214,8 +214,11 @@ def _cmd_security(args: argparse.Namespace) -> int:
             return 0
         for rule in rules:
             methods = ", ".join(rule.get("methods") or ["*"])
-            print(f"{methods} {rule['pattern']} -> {rule['action']}"
-                  + (" (public)" if rule["public"] else ""))
+            line = (f"{methods} {rule['pattern']} -> {rule['action']}"
+                    + (" (public)" if rule["public"] else ""))
+            if rule.get("condition"):
+                line += f" [{rule['condition']}]"
+            print(line)
             for endpoint in rule["endpoints"]:
                 print(f"  {endpoint['http_method']} {endpoint['path']}")
         return 0
