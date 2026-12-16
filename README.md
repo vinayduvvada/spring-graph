@@ -1,5 +1,7 @@
 # spring-graph
 
+**Install from PyPI:** https://pypi.org/project/spring-graph/ (`pipx install spring-graph`)
+
 A deterministic, local-only knowledge graph for Spring Boot codebases, with a CLI, an MCP server, and an agent skill.
 
 Point it at a Spring Boot repo and ask questions like "which endpoints touch the payments table?" or "is this endpoint public?" and get answers with the exact call chain behind them. No LLM calls, no network at runtime, no vector store. The graph is built by parsing code with tree-sitter, stored in SQLite, and queried deterministically.
@@ -171,10 +173,6 @@ spring-graph install
 ```
 
 This copies `SKILL.md` into the skill directories for Claude Code, Cursor, Codex, and Gemini CLI, and prints the MCP config and the `claude mcp add` command. The skill tells the agent the workflow (scan first, then query), maps common questions to the right MCP tool, and includes a worked example.
-
-## VS Code extension
-
-There is a VS Code extension in `vscode-extension/` that puts the graph in the editor: a sidebar with endpoints, tables, beans, and security rules, command palette commands, a `@spring-graph` chat participant, five language model tools for Copilot agent mode, and the MCP server registered automatically. It shells out to the local `spring-graph` CLI, so install the CLI first with `pipx install spring-graph`. See `vscode-extension/README.md` for the full guide, and `vscode-extension/MANUAL-TEST.md` for the manual test checklist. The extension is not published to the Marketplace yet; install the built `.vsix` from the extension folder until then.
 
 ## Architecture
 
