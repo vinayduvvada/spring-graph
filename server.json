@@ -1,0 +1,38 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "description": "Query a Spring Boot codebase graph: endpoints, beans, entities, security rules and migrations.",
+  "name": "io.github.vinayduvvada/spring-graph",
+  "packages": [
+    {
+      "environmentVariables": [
+        {
+          "description": "Optional path to the spring-graph database (defaults to .springgraph/springgraph.db in the current directory).",
+          "isRequired": false,
+          "name": "SPRING_GRAPH_DB"
+        }
+      ],
+      "identifier": "spring-graph",
+      "packageArguments": [
+        {
+          "description": "Start the MCP stdio server. Run 'spring-graph scan' in the target repo first.",
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
+      "registryBaseUrl": "https://pypi.org",
+      "registryType": "pypi",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "version": "0.1.2"
+    }
+  ],
+  "repository": {
+    "source": "github",
+    "url": "https://github.com/vinayduvvada/spring-graph"
+  },
+  "title": "spring-graph",
+  "version": "0.1.2",
+  "websiteUrl": "https://github.com/vinayduvvada/spring-graph"
+}
