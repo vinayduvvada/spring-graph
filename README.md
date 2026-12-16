@@ -7,6 +7,7 @@
 [![PyPI downloads](https://img.shields.io/pypi/dm/spring-graph.svg)](https://pypi.org/project/spring-graph/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-stdio-10B981.svg)](docs/mcp-reference.md)
+[![spring-graph MCP server](https://glama.ai/mcp/servers/vinayduvvada/spring-graph/badges/score.svg)](https://glama.ai/mcp/servers/vinayduvvada/spring-graph)
 
 **Install from PyPI:** https://pypi.org/project/spring-graph/ (`pipx install spring-graph` or `uvx spring-graph demo`)
 
