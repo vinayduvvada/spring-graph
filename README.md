@@ -1,6 +1,14 @@
+<!-- mcp-name: io.github.vinayduvvada/spring-graph -->
+
 # spring-graph
 
-**Install from PyPI:** https://pypi.org/project/spring-graph/ (`pipx install spring-graph`)
+[![CI](https://github.com/vinayduvvada/spring-graph/actions/workflows/ci.yml/badge.svg)](https://github.com/vinayduvvada/spring-graph/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/spring-graph.svg)](https://pypi.org/project/spring-graph/)
+[![PyPI downloads](https://img.shields.io/pypi/dm/spring-graph.svg)](https://pypi.org/project/spring-graph/)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![MCP](https://img.shields.io/badge/MCP-stdio-10B981.svg)](docs/mcp-reference.md)
+
+**Install from PyPI:** https://pypi.org/project/spring-graph/ (`pipx install spring-graph` or `uvx spring-graph demo`)
 
 A deterministic, local-only knowledge graph for Spring Boot codebases, with a CLI, an MCP server, and an agent skill.
 
@@ -13,6 +21,16 @@ Coding agents are good at reading code, but they start every session from zero: 
 Existing tools in this space solve a different problem. Graphify builds a generic graph from any codebase with AST parsing, but it has no Spring semantics: it does not know what a bean is, which table an entity maps to, or whether an endpoint is public. jQAssistant can model Spring code in Neo4j, but it is a heavyweight governance tool built around a graph database server and Cypher queries, not something a coding agent can install in one line and query in plain language.
 
 spring-graph is the Spring-specific middle: it understands controllers, services, repositories, entities, beans, security rules, and migrations, and it ships as a skill and an MCP server so an agent can query it directly.
+
+## Try it in 10 seconds
+
+No install and no repo needed. The demo scans a small bundled bookstore app and answers real questions about it:
+
+```bash
+uvx spring-graph demo
+```
+
+You will see the scan summary, a trace from `GET /api/orders` to the `orders` table, the security rules with the public endpoint, and a plain language answer. Add `--json` if you want the same output as JSON.
 
 ## Quickstart
 
@@ -105,6 +123,7 @@ The parser is deterministic tree-sitter Java, plus config and migration parsing:
 ## CLI reference
 
 ```text
+spring-graph demo [--json]          zero-setup demo on a bundled sample app
 spring-graph scan <path> [--db]     scan a repo and build the graph
 spring-graph endpoints [--table X]  list endpoints, optionally those touching a table
 spring-graph trace <METHOD> <PATH>  trace an endpoint to the tables it touches

@@ -594,6 +594,17 @@ def test_run_sets_env_and_starts_server(monkeypatch, tmp_path):
     assert len(calls) == 1
 
 
+def test_run_accepts_path_db(monkeypatch, tmp_path):
+    # Regression: cli passes a Path, os.environ needs a str.
+    calls = []
+    monkeypatch.setattr(
+        mcp_server.mcp, "run", lambda *a, **k: calls.append((a, k))
+    )
+    mcp_server.run(db=tmp_path / "x.db")
+    assert os.environ["SPRING_GRAPH_DB"] == str(tmp_path / "x.db")
+    assert len(calls) == 1
+
+
 def test_mcp_tools_registered():
     import anyio
 

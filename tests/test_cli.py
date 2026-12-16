@@ -31,7 +31,7 @@ def test_version(capsys):
     with pytest.raises(SystemExit) as excinfo:
         main(["--version"])
     assert excinfo.value.code == 0
-    assert "spring-graph 0.1.1" in capsys.readouterr().out
+    assert "spring-graph 0.1.2" in capsys.readouterr().out
 
 
 def test_version_via_module_entry(tmp_path):
@@ -40,7 +40,41 @@ def test_version_via_module_entry(tmp_path):
         capture_output=True, text=True, cwd=str(tmp_path),
     )
     assert result.returncode == 0
-    assert "spring-graph 0.1.1" in result.stdout
+    assert "spring-graph 0.1.2" in result.stdout
+
+
+def test_demo_human(tmp_path, monkeypatch, capsys):
+    # Demo needs no scan first and leaves nothing behind in the cwd.
+    monkeypatch.chdir(tmp_path)
+    assert main(["demo"]) == 0
+    out = capsys.readouterr().out
+    assert "spring-graph demo" in out
+    assert "Scanned 15 files." in out
+    assert "Endpoints: 5" in out
+    assert "GET /api/orders" in out
+    assert "table orders" in out
+    assert "Tables: orders" in out
+    assert "/api/public/** -> permitAll (public)" in out
+    assert "GET /api/public/info" in out
+    assert "which endpoints touch table orders" in out
+    assert "claude mcp add spring-graph" in out
+    assert not (tmp_path / ".springgraph").exists()
+
+
+def test_demo_json(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    assert main(["demo", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["demo"] == "bookstore"
+    assert data["stats"]["files"] == 15
+    assert data["stats"]["endpoints"] == 5
+    assert data["trace"]["tables"] == ["orders"]
+    assert data["trace"]["endpoint"]["path"] == "/api/orders"
+    public = next(item for item in data["security_rules"]
+                  if item["action"] == "permitAll")
+    assert public["public"] is True
+    assert "orders" in data["ask"]["answer"]
+    assert data["next_steps"]
 
 
 def test_missing_db_error(tmp_path, monkeypatch, capsys):

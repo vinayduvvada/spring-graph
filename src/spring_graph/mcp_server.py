@@ -10,6 +10,8 @@ import os
 import sqlite3
 from pathlib import Path
 
+from spring_graph import __version__
+
 try:
     from mcp.server.fastmcp import FastMCP
 except ImportError:  # pragma: no cover - SDK renamed FastMCP in its 2.x line
@@ -18,7 +20,19 @@ except ImportError:  # pragma: no cover - SDK renamed FastMCP in its 2.x line
 DEFAULT_DB_NAME = "springgraph.db"
 ENV_DB = "SPRING_GRAPH_DB"
 
-mcp = FastMCP("spring-graph")
+try:
+    mcp = FastMCP(
+        "spring-graph",
+        title="spring-graph",
+        description=(
+            "Deterministic Spring Boot codebase graph: endpoints, beans, "
+            "entities, tables, and security rules, queryable by agents."
+        ),
+        website_url="https://github.com/vinayduvvada/spring-graph",
+        version=__version__,
+    )
+except TypeError:  # mcp 1.x FastMCP takes no version or metadata arguments
+    mcp = FastMCP("spring-graph")
 
 
 def resolve_db_path(db: str | None = None) -> Path:
@@ -209,10 +223,10 @@ def graph_stats_tool(db: str | None = None) -> dict:
     return _call(db, "graph_stats")
 
 
-def run(db: str | None = None) -> None:
+def run(db: str | Path | None = None) -> None:
     """Run the MCP server on stdio, optionally pinning the database path."""
     if db is not None:
-        os.environ[ENV_DB] = db
+        os.environ[ENV_DB] = str(db)
     mcp.run()
 
 

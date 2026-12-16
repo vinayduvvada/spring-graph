@@ -9,8 +9,11 @@ so the rest of the CLI keeps working without them.
 import argparse
 import inspect
 import json
+import shutil
 import signal
 import sys
+import tempfile
+from importlib.resources import files
 from pathlib import Path
 
 from spring_graph.graph import build_db, open_db
@@ -27,7 +30,7 @@ from spring_graph.query import (
     trace_endpoint,
 )
 
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 
 
 def _default_db() -> Path:
@@ -92,6 +95,95 @@ def _cmd_scan(args: argparse.Namespace) -> int:
           f"tables: {stats['tables']}, beans: {stats['beans']}")
     print(f"Security rules: {stats['security_rules']}, "
           f"migrations: {stats['migrations']}")
+    return 0
+
+
+_DEMO_NEXT_STEPS = [
+    "pipx install spring-graph  (or: uvx spring-graph demo)",
+    "cd your-spring-boot-app && spring-graph scan .",
+    "spring-graph ask \"which endpoints touch table orders\"",
+    "claude mcp add spring-graph -- spring-graph mcp",
+]
+
+
+def _demo_data() -> dict:
+    """Scan the bundled demo app in a temp dir and collect sample answers.
+
+    The demo app ships inside the package, so this needs no setup, no
+    network, and no real repository. Everything happens in a temporary
+    directory that is removed when the demo finishes.
+    """
+    from spring_graph.spring_extract import scan_repository
+
+    source = files("spring_graph") / "demo_app"
+    with tempfile.TemporaryDirectory(prefix="spring-graph-demo-") as tmp:
+        root = Path(tmp) / "demo-app"
+        shutil.copytree(str(source), root)
+        result = scan_repository(root)
+        db_path = Path(tmp) / "springgraph.db"
+        build_db(db_path, result.get("nodes", []), result.get("edges", []),
+                 files=result.get("files"))
+        conn = open_db(db_path)
+        try:
+            return {
+                "demo": "bookstore",
+                "stats": graph_stats(conn),
+                "trace": trace_endpoint(conn, "GET", "/api/orders"),
+                "security_rules": security_rules(conn),
+                "ask": ask(conn, "which endpoints touch table orders"),
+                "next_steps": _DEMO_NEXT_STEPS,
+            }
+        finally:
+            conn.close()
+
+
+def _cmd_demo(args: argparse.Namespace) -> int:
+    try:
+        data = _demo_data()
+    except Exception as exc:  # noqa: BLE001 - first run should not traceback
+        print(f"error: demo failed: {exc}", file=sys.stderr)
+        return 1
+    if _emit(data, args) == 0:
+        return 0
+    stats = data["stats"]
+    print("spring-graph demo")
+    print("A tiny bookstore app, scanned live. No setup, no network, "
+          "no LLM calls.")
+    print()
+    print(f"Scanned {stats['files']} files.")
+    print(f"Nodes: {stats['nodes']}, edges: {stats['edges']}")
+    print(f"Endpoints: {stats['endpoints']}, entities: {stats['entities']}, "
+          f"tables: {stats['tables']}, beans: {stats['beans']}")
+    print(f"Security rules: {stats['security_rules']}, "
+          f"migrations: {stats['migrations']}")
+    print()
+    print("It is 2 a.m. and orders are failing. Which table does this "
+          "endpoint touch?")
+    print("$ spring-graph trace GET /api/orders")
+    for step in data["trace"]["path"]:
+        print(step)
+    if data["trace"]["tables"]:
+        print("Tables: " + ", ".join(data["trace"]["tables"]))
+    print()
+    print("And which endpoints are public?")
+    print("$ spring-graph security")
+    for rule in data["security_rules"]:
+        methods = ", ".join(rule.get("methods") or ["*"])
+        line = (f"{methods} {rule['pattern']} -> {rule['action']}"
+                + (" (public)" if rule["public"] else ""))
+        if rule.get("condition"):
+            line += f" [{rule['condition']}]"
+        print(line)
+        for endpoint in rule["endpoints"]:
+            print(f"  {endpoint['http_method']} {endpoint['path']}")
+    print()
+    print("Ask in plain language:")
+    print("$ spring-graph ask \"which endpoints touch table orders\"")
+    print(data["ask"]["answer"])
+    print()
+    print("Try it on your own Spring Boot app:")
+    for step in data["next_steps"]:
+        print(f"  {step}")
     return 0
 
 
@@ -369,6 +461,12 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("path", help="path to the repository to scan")
     scan.add_argument("--db", default=None, help="path to the graph database")
     scan.set_defaults(func=_cmd_scan)
+
+    demo = sub.add_parser(
+        "demo", help="run a zero-setup demo on a bundled sample app")
+    demo.add_argument("--json", action="store_true",
+                      help="print JSON instead of human readable output")
+    demo.set_defaults(func=_cmd_demo)
 
     endpoints = sub.add_parser("endpoints", help="list endpoints")
     endpoints.add_argument("--table", default=None,

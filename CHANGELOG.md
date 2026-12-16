@@ -4,8 +4,15 @@ All notable changes to spring-graph are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-15
+
+### Fixed
+
+- MCP server no longer crashes on startup. `spring-graph mcp` passed a `Path` where a string was assigned to `os.environ`, so every MCP client launch failed with `TypeError: str expected, not PosixPath`.
+
 ### Added
 
+- `spring-graph demo`: zero-setup demo on a bundled sample app. No install step beyond `uvx spring-graph demo`, no repo needed.
 - Documentation folder (`docs/`) with getting started, CLI reference, MCP reference, and architecture pages.
 
 ## [0.1.1] - 2026-12-08
