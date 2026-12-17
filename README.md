@@ -2,8 +2,6 @@
 
 # spring-graph
 
-[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-vinayduvvada-spring-graph-91497ad1/badge.svg)](https://www.tensorblock.co/mcp/servers/github-vinayduvvada-spring-graph-91497ad1)
-
 [![CI](https://github.com/vinayduvvada/spring-graph/actions/workflows/ci.yml/badge.svg)](https://github.com/vinayduvvada/spring-graph/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/spring-graph.svg)](https://pypi.org/project/spring-graph/)
 [![PyPI downloads](https://img.shields.io/pypi/dm/spring-graph.svg)](https://pypi.org/project/spring-graph/)
