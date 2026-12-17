@@ -9,6 +9,7 @@
 [![MCP](https://img.shields.io/badge/MCP-stdio-10B981.svg)](docs/mcp-reference.md)
 [![spring-graph MCP server](https://glama.ai/mcp/servers/vinayduvvada/spring-graph/badges/score.svg)](https://glama.ai/mcp/servers/vinayduvvada/spring-graph)
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-vinayduvvada-spring-graph-91497ad1/badge.svg)](https://www.tensorblock.co/mcp/servers/github-vinayduvvada-spring-graph-91497ad1)
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/vinayduvvada/spring-graph)
 
 **Install from PyPI:** https://pypi.org/project/spring-graph/ (`pipx install spring-graph` or `uvx spring-graph demo`)
 
