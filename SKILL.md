@@ -50,6 +50,7 @@ code as written, not the system as running.
 | Which migrations created the schema? | `list_migrations` |
 | Where is class, method, or bean X? | `search_graph` |
 | How big is this codebase, and what is in it? | `graph_stats` |
+| Show me the graph visually | Run `spring-graph ui --open` in a terminal; it exports one offline HTML viewer |
 
 ## Worked example
 

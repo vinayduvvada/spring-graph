@@ -8,6 +8,7 @@ spring-graph is a deterministic, local-only knowledge graph for Spring Boot code
 - [CLI reference](cli-reference.md): every command, with flags and real example output.
 - [MCP reference](mcp-reference.md): the eleven MCP tools, their parameters, and client setup.
 - [Architecture](architecture.md): how the parser, graph store, and query layer fit together, and what the graph contains.
+- [UI views](ui-views.md): the offline HTML graph viewer and the future UML and lifecycle view roadmap.
 
 ## Shortcuts
 

@@ -42,7 +42,10 @@ pipx install spring-graph
 cd your-spring-boot-app
 spring-graph scan .
 spring-graph ask "which endpoints touch table payments"
+spring-graph ui --open
 ```
+
+The `ui` command exports one self-contained HTML file with an interactive layered graph: click nodes for details, filter by layer, search, and trace an endpoint to its tables. It works offline with no server. See [UI views](docs/ui-views.md), including the roadmap for UML, component, sequence, and lifecycle views.
 
 Scan once, then query as much as you like. The graph lives at `.springgraph/springgraph.db` inside the scanned repo.
 
@@ -54,6 +57,7 @@ Full docs live in [`docs/`](docs/index.md):
 - [CLI reference](docs/cli-reference.md): every command, with flags and real example output.
 - [MCP reference](docs/mcp-reference.md): the eleven MCP tools, their parameters, and client setup.
 - [Architecture](docs/architecture.md): how the parser, graph store, and query layer fit together.
+- [UI views](docs/ui-views.md): the offline HTML graph viewer and the future UML and lifecycle view roadmap.
 
 ## Example
 
@@ -140,6 +144,7 @@ spring-graph derived-queries       list derived queries and the columns they tou
 spring-graph stats                 counts: files, nodes, edges, endpoints, tables
 spring-graph search <text>         full-text search over the graph
 spring-graph ask "<question>"      answer a common question in plain language
+spring-graph ui [--out F] [--open]  export an interactive offline HTML graph viewer
 spring-graph mcp [--db]            start the MCP server on stdio
 spring-graph install               install the skill into your coding agents
 spring-graph --version             print the version

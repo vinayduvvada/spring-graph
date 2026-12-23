@@ -31,7 +31,7 @@ from spring_graph.query import (
     trace_endpoint,
 )
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 
 def _default_db() -> Path:
@@ -423,6 +423,33 @@ def _cmd_ask(args: argparse.Namespace) -> int:
         conn.close()
 
 
+def _cmd_ui(args: argparse.Namespace) -> int:
+    from spring_graph.ui import export_ui
+
+    db_path = _resolve_db(args)
+    conn = _require_db(db_path)
+    if conn is None:
+        return 1
+    try:
+        out = Path(args.out) if args.out else \
+            db_path.parent / "spring-graph.html"
+        report = export_ui(conn, out)
+    except OSError as exc:
+        print(f"error: could not write UI file: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+    print(f"UI written to {report['path']}")
+    print(f"Nodes: {report['nodes']}, edges: {report['edges']}, "
+          f"layers: {report['layers']}")
+    print("Open the file in a browser. It works offline.")
+    if args.open:
+        import webbrowser
+
+        webbrowser.open(Path(report["path"]).resolve().as_uri())
+    return 0
+
+
 def _cmd_mcp(args: argparse.Namespace) -> int:
     try:
         from spring_graph.mcp_server import run
@@ -582,6 +609,15 @@ def build_parser() -> argparse.ArgumentParser:
     ask_cmd.add_argument("--json", action="store_true",
                          help="print JSON instead of human readable output")
     ask_cmd.set_defaults(func=_cmd_ask)
+
+    ui = sub.add_parser(
+        "ui", help="export an interactive offline HTML graph viewer")
+    ui.add_argument("--db", default=None, help="path to the graph database")
+    ui.add_argument("--out", default=None,
+                    help="output HTML file (default: next to the database)")
+    ui.add_argument("--open", action="store_true",
+                    help="open the exported file in a browser")
+    ui.set_defaults(func=_cmd_ui)
 
     mcp = sub.add_parser("mcp", help="start the MCP server")
     mcp.add_argument("--db", default=None, help="path to the graph database")

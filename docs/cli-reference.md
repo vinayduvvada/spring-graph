@@ -160,6 +160,21 @@ OrderRepository.findByStatus
   src/main/java/com/example/bookstore/repository/OrderRepository.java:13
 ```
 
+## ui
+
+```bash
+spring-graph ui [--db <path>] [--out <file>] [--open]
+```
+
+Export an interactive graph viewer as one self-contained HTML file. Without `--out`, the file is written next to the graph database as `spring-graph.html`. The viewer works offline: layered columns by Spring role, click a node for file and connection details, filter layers, search, pan and zoom, and choose an endpoint to highlight its trace to tables. See [UI views](ui-views.md) for the future UML, component, sequence, and lifecycle view roadmap.
+
+```text
+$ spring-graph ui --open
+UI written to .springgraph/spring-graph.html
+Nodes: 92, edges: 59, layers: 11
+Open the file in a browser. It works offline.
+```
+
 ## stats
 
 ```bash

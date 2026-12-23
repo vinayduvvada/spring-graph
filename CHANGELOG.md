@@ -4,6 +4,12 @@ All notable changes to spring-graph are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
+### Added
+
+- Interactive graph UI export. `spring-graph ui [--db path] [--out file] [--open]` writes one self-contained offline HTML file from a scanned graph, with layered columns for endpoints, controllers, services, repositories, derived queries, entities, tables, beans, components, security rules, migrations, jobs, config, methods, and classes. It supports click-for-details, endpoint trace highlighting, layer filters, search, pan, zoom, node dragging, and a legend with counts. Output is deterministic, embedded data is escaped, and the file makes no network calls. The viewer shell has view tabs for planned UML, component, sequence, and lifecycle views, documented in `docs/ui-views.md`.
+
 ## [0.2.0] - 2026-12-22
 
 ### Added

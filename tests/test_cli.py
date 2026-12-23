@@ -31,7 +31,7 @@ def test_version(capsys):
     with pytest.raises(SystemExit) as excinfo:
         main(["--version"])
     assert excinfo.value.code == 0
-    assert "spring-graph 0.2.0" in capsys.readouterr().out
+    assert "spring-graph 0.3.0" in capsys.readouterr().out
 
 
 def test_version_via_module_entry(tmp_path):
@@ -40,7 +40,7 @@ def test_version_via_module_entry(tmp_path):
         capture_output=True, text=True, cwd=str(tmp_path),
     )
     assert result.returncode == 0
-    assert "spring-graph 0.2.0" in result.stdout
+    assert "spring-graph 0.3.0" in result.stdout
 
 
 def test_demo_human(tmp_path, monkeypatch, capsys):

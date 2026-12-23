@@ -33,6 +33,7 @@ graph (SQLite + FTS5, .springgraph/springgraph.db)
 | `cli.py` | The `spring-graph` command line |
 | `mcp_server.py` | MCP server over stdio, eleven tools |
 | `skill.py` | Skill installation into agent skill directories |
+| `ui.py` | Offline HTML graph viewer export with deterministic layered layout |
 
 ## What the graph contains
 
