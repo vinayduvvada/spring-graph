@@ -11,6 +11,10 @@ from pathlib import Path
 import yaml
 
 from spring_graph import java_parser as jp
+from spring_graph.derived_queries import (
+    describe_derived_query,
+    parse_derived_query,
+)
 from spring_graph.migrations import scan_migrations
 
 SKIP_DIRS = {"target", "build", "node_modules", ".git", ".springgraph"}
@@ -24,7 +28,10 @@ MAPPING_ANNOTATIONS = {
     "DeleteMapping": "DELETE", "PatchMapping": "PATCH", "RequestMapping": None,
 }
 RELATION_ANNOTATIONS = {"OneToMany", "ManyToOne", "ManyToMany", "OneToOne"}
-REPOSITORY_BASES = {"JpaRepository", "CrudRepository", "PagingAndSortingRepository"}
+REPOSITORY_BASES = {
+    "JpaRepository", "CrudRepository", "PagingAndSortingRepository",
+    "ListCrudRepository", "ListPagingAndSortingRepository", "Repository",
+}
 SECURITY_ACTIONS = {
     "permitAll", "authenticated", "denyAll", "hasRole", "hasAuthority",
     "hasAnyRole", "hasAnyAuthority", "anonymous", "fullyAuthenticated",
@@ -418,26 +425,60 @@ def _collect_files(root: Path) -> list[str]:
 
 
 def _repository_entity(class_node, source: bytes):
-    """Return (base name, entity simple name) for a repository interface."""
+    """Return (base name, entity simple name) for a repository interface.
+
+    Every extended interface is checked, so a repository that also
+    extends a specification or fragment interface still resolves to
+    its Spring Data base and entity type.
+    """
+    fallback = (None, None)
     for child in class_node.children:
-        if child.type == "extends_interfaces":
-            type_list = jp.child_by_type(child, "type_list")
-            items = type_list.children if type_list is not None else child.children
-            for item in items:
-                if item.type == "generic_type":
-                    base_node = jp.child_by_type(item, "type_identifier")
-                    base = jp.node_text(base_node, source) if base_node is not None else ""
-                    args_node = jp.child_by_type(item, "type_arguments")
-                    entity = ""
-                    if args_node is not None:
-                        for arg in args_node.children:
-                            if arg.type in ("type_identifier", "scoped_type_identifier"):
-                                entity = jp.node_text(arg, source).split(".")[-1]
-                                break
+        if child.type != "extends_interfaces":
+            continue
+        type_list = jp.child_by_type(child, "type_list")
+        items = type_list.children if type_list is not None else child.children
+        for item in items:
+            if item.type == "generic_type":
+                base_node = jp.child_by_type(item, "type_identifier")
+                base = jp.node_text(base_node, source) \
+                    if base_node is not None else ""
+                entity = ""
+                args_node = jp.child_by_type(item, "type_arguments")
+                if args_node is not None:
+                    for arg in args_node.children:
+                        if arg.type in ("type_identifier",
+                                        "scoped_type_identifier"):
+                            entity = jp.node_text(arg, source).split(".")[-1]
+                            break
+                if base in REPOSITORY_BASES:
                     return base, entity
-                if item.type == "type_identifier":
-                    return jp.node_text(item, source), ""
-    return None, None
+                if fallback[0] is None:
+                    fallback = (base, entity)
+            elif item.type == "type_identifier":
+                base = jp.node_text(item, source)
+                if base in REPOSITORY_BASES:
+                    return base, ""
+                if fallback[0] is None:
+                    fallback = (base, "")
+    return fallback
+
+
+def _snake_case(name: str) -> str:
+    """Convert a camel-case property name to a snake-case column name."""
+    step = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", name)
+    return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", step).lower()
+
+
+def _annotation_string(annotations, name, key="name"):
+    """Return a string value from an annotation dict list, or None."""
+    for item in annotations:
+        if item["name"] != name:
+            continue
+        value = item["named"].get(key)
+        if value is None and item["positional"]:
+            value = item["positional"][0]
+        return value if isinstance(value, str) and value else None
+    return None
 
 
 def _parse_pom(path: Path, rel: str, graph: _Graph):
@@ -647,6 +688,148 @@ def scan_repository(root: Path) -> dict:
         candidates = by_simple.get(simple, [])
         return candidates[0] if len(candidates) == 1 else None
 
+    def entity_table(info):
+        """Return the table an entity class maps to."""
+        table_ann = jp.get_annotation(info.node, info.source, "Table")
+        if table_ann is not None:
+            name = table_ann["named"].get("name") or (
+                table_ann["positional"][0] if table_ann["positional"]
+                else None)
+            if isinstance(name, str) and name:
+                return name
+        return info.simple
+
+    def property_tree(qualified_name, table_override=None, depth=0,
+                      seen=()):
+        """Build the resolvable property tree for an entity class.
+
+        Each property records the entity that declares it, the table
+        and column it maps to when it is the leaf of a path, and its
+        child properties for nested paths like customer.email.
+        Superclass properties are inherited, embedded properties keep
+        the owning table, and relation properties resolve into the
+        target entity. Cycles stop at the repeated class.
+        """
+        info = by_qn.get(qualified_name)
+        if info is None or qualified_name in seen:
+            return {}
+        own_table = table_override
+        if own_table is None and "Entity" in info.annotations:
+            own_table = entity_table(info)
+        properties: dict[str, dict] = {}
+        if info.info["superclass"]:
+            superclass_qn = resolve_type(info.info["superclass"], info)
+            if superclass_qn is not None:
+                properties.update(property_tree(
+                    superclass_qn, table_override=own_table, depth=depth,
+                    seen=seen + (qualified_name,)))
+
+        def add_property(name, type_text, annotations):
+            """Record one field or getter property in the tree."""
+            annotation_names = {item["name"] for item in annotations}
+            if "Transient" in annotation_names:
+                return
+            raw_type = jp.type_base(type_text or "")
+            is_collection = raw_type in COLLECTION_TYPES
+            target_simple = raw_type
+            if is_collection:
+                target_simple = jp.type_base(
+                    jp.generic_argument(type_text or ""))
+            target_qn = resolve_type(target_simple, info)
+            target_info = by_qn.get(target_qn) if target_qn else None
+            target_is_entity = bool(
+                target_info and "Entity" in target_info.annotations)
+            is_embedded = "Embedded" in annotation_names
+            children = {}
+            if target_qn is not None and depth < 4:
+                child_table = own_table if (
+                    is_embedded or not target_is_entity) else None
+                children = property_tree(
+                    target_qn, table_override=child_table,
+                    depth=depth + 1, seen=seen + (qualified_name,))
+            column = _annotation_string(annotations, "Column") or \
+                _annotation_string(annotations, "JoinColumn")
+            if column is None:
+                if is_collection or is_embedded:
+                    column = None
+                elif target_is_entity:
+                    column = _snake_case(name) + "_id"
+                elif children:
+                    column = None
+                else:
+                    column = _snake_case(name)
+            if is_collection and target_is_entity:
+                leaf_table = entity_table(target_info)
+            else:
+                leaf_table = own_table
+            properties[name] = {
+                "entity": qualified_name,
+                "table": leaf_table,
+                "column": column,
+                "children": children,
+                "type": type_text,
+                "relation": bool(
+                    annotation_names & RELATION_ANNOTATIONS
+                    or target_is_entity),
+            }
+
+        for field_node in jp.find_fields(info.node, info.source):
+            modifiers = jp.child_by_type(field_node, "modifiers")
+            modifier_text = jp.node_text(modifiers, info.source) \
+                if modifiers is not None else ""
+            if re.search(r"\b(static|transient)\b", modifier_text):
+                continue
+            for entry in jp.field_info(field_node, info.source):
+                add_property(entry["name"], entry["type"],
+                             entry["annotations"])
+        for method in info.methods:
+            if method["parameters"] or not method.get("return_type"):
+                continue
+            name = method["name"]
+            if name.startswith("get") and len(name) > 3 and name != "getClass":
+                property_name = name[3:]
+            elif name.startswith("is") and len(name) > 2:
+                property_name = name[2:]
+            else:
+                continue
+            if len(property_name) > 1 and property_name[1].isupper():
+                pass
+            else:
+                property_name = (property_name[0].lower()
+                                 + property_name[1:])
+            if property_name not in properties:
+                add_property(property_name, method["return_type"],
+                             method["annotations"])
+        return properties
+
+    derived_fields_cache: dict[str, dict] = {}
+
+    def repository_info(info, seen=()):
+        """Return (is_repository, entity qualified name) for an interface.
+
+        A custom base interface in the repo that itself extends a
+        Spring Data base counts, so a repository extending
+        BaseRepository<Order, Long> still resolves to Order.
+        """
+        if not info.info["is_interface"]:
+            return False, None
+        base, entity_simple = _repository_entity(info.node, info.source)
+        if base in REPOSITORY_BASES:
+            entity_qn = resolve_type(entity_simple, info) \
+                if entity_simple else None
+            return True, entity_qn
+        if base and base not in seen:
+            base_qn = resolve_type(base, info)
+            base_info = by_qn.get(base_qn) if base_qn else None
+            if base_info is not None and base_info is not info:
+                inner_is_repo, inner_entity = repository_info(
+                    base_info, seen + (base,))
+                if inner_is_repo:
+                    entity_qn = resolve_type(entity_simple, info) \
+                        if entity_simple else None
+                    return True, entity_qn or inner_entity
+        return False, None
+
     endpoints: list[dict] = []
     security_rules: list[dict] = []
     calls_pending: list[tuple] = []
@@ -654,14 +837,7 @@ def scan_repository(root: Path) -> dict:
     for info in classes:
         source = info.source
         qualified = info.qualified_name
-        is_repo = False
-        repo_entity_qn = None
-        if info.info["is_interface"]:
-            base, entity_simple = _repository_entity(info.node, source)
-            if base in REPOSITORY_BASES:
-                is_repo = True
-                if entity_simple:
-                    repo_entity_qn = resolve_type(entity_simple, info)
+        is_repo, repo_entity_qn = repository_info(info)
         class_annotations = set(info.annotations)
         class_transactional = "Transactional" in class_annotations
         has_endpoint = any(
@@ -770,10 +946,60 @@ def scan_repository(root: Path) -> dict:
             method_annotations = method["annotation_names"]
             transactional = "Transactional" in method_annotations \
                 or class_transactional
+            derived = None
+            if is_repo and method.get("body") is None \
+                    and "Query" not in method_annotations:
+                fields = None
+                if repo_entity_qn is not None:
+                    if repo_entity_qn not in derived_fields_cache:
+                        derived_fields_cache[repo_entity_qn] = \
+                            property_tree(repo_entity_qn)
+                    fields = derived_fields_cache[repo_entity_qn] or None
+                derived = parse_derived_query(
+                    method["name"], fields, method["parameters"])
+                if derived is not None:
+                    entity_info = by_qn.get(repo_entity_qn) \
+                        if repo_entity_qn else None
+                    derived["repository"] = qualified
+                    derived["repository_name"] = info.simple
+                    derived["entity"] = repo_entity_qn
+                    derived["entity_name"] = entity_info.simple \
+                        if entity_info is not None else None
+                    derived["return_type"] = method.get("return_type")
+                    tables = []
+                    if entity_info is not None \
+                            and "Entity" in entity_info.annotations:
+                        tables.append(entity_table(entity_info))
+                    columns = []
+                    for item in derived["conditions"] \
+                            + derived["order_by"]:
+                        if item.get("table") and \
+                                item["table"] not in tables:
+                            tables.append(item["table"])
+                        if item.get("table") and item.get("column"):
+                            label = f"{item['table']}.{item['column']}"
+                            if label not in columns:
+                                columns.append(label)
+                    derived["tables"] = sorted(tables)
+                    derived["columns"] = sorted(columns)
+                    derived["description"] = describe_derived_query(derived)
+            method_extra = {"annotations": list(method_annotations),
+                            "transactional": transactional}
+            if derived is not None:
+                method_extra["derived_query"] = {
+                    "action": derived["action"],
+                    "distinct": derived["distinct"],
+                    "limit": derived["limit"],
+                    "conditions": derived["conditions"],
+                    "order_by": derived["order_by"],
+                    "tables": derived["tables"],
+                    "columns": derived["columns"],
+                    "resolved": derived["resolved"],
+                    "description": derived["description"],
+                }
             method_node = graph.add_node(
                 "method", method_qn, method["name"], info.rel, method["line"],
-                {"annotations": list(method_annotations),
-                 "transactional": transactional})
+                method_extra)
             method_id = method_node["id"]
 
             mapping_name = None
@@ -898,6 +1124,36 @@ def scan_repository(root: Path) -> dict:
                                        method["line"], {"columns": []})
                         graph.add_edge(method_id, _node_id("table", table),
                                        "queries_table", {"weak": True})
+
+            if derived is not None:
+                signature = ",".join(
+                    param["type"] for param in method["parameters"])
+                derived_node = graph.add_node(
+                    "derived_query", f"{method_qn}({signature})",
+                    method["name"], info.rel, method["line"], derived)
+                graph.add_edge(method_id, derived_node["id"],
+                               "has_derived_query")
+                graph.add_edge(derived_node["id"],
+                               _node_id("repository", qualified),
+                               "declared_in")
+                if repo_entity_qn is not None:
+                    graph.add_edge(derived_node["id"],
+                                   _node_id("entity", repo_entity_qn),
+                                   "queries_entity")
+                for table in derived["tables"]:
+                    table_columns = [
+                        label.split(".", 1)[1]
+                        for label in derived["columns"]
+                        if label.startswith(table + ".")]
+                    graph.add_node("table", table, table, info.rel,
+                                   method["line"],
+                                   {"columns": table_columns})
+                    graph.add_edge(derived_node["id"],
+                                   _node_id("table", table),
+                                   "queries_table")
+                    graph.add_edge(method_id, _node_id("table", table),
+                                   "queries_table",
+                                   {"derived_query": method["name"]})
 
         for constructor in info.constructors:
             for param in constructor["parameters"]:
@@ -1120,8 +1376,8 @@ def scan_repository(root: Path) -> dict:
                            {"inherited": True, "declared_in": declared_in,
                             "annotations": []})
             if owner is not None:
-                base, _entity = _repository_entity(owner.node, owner.source)
-                owner_kind = "repository" if base in REPOSITORY_BASES else "class"
+                owner_is_repo, _entity = repository_info(owner)
+                owner_kind = "repository" if owner_is_repo else "class"
                 owner_id = _node_id(owner_kind, target_qn)
                 if owner_id in graph.nodes:
                     graph.add_edge(callee_id, owner_id, "member_of")

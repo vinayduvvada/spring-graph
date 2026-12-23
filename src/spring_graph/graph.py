@@ -20,6 +20,7 @@ META_KEYS = (
     "beans",
     "security_rules",
     "migrations",
+    "derived_queries",
 )
 
 _KIND_TO_META = {
@@ -29,6 +30,7 @@ _KIND_TO_META = {
     "bean": "beans",
     "security_rule": "security_rules",
     "migration": "migrations",
+    "derived_query": "derived_queries",
 }
 
 
@@ -61,7 +63,7 @@ def build_db(db_path: Path, nodes: list[dict], edges: list[dict],
         conn.execute(
             "CREATE TABLE edges ("
             "src TEXT, dst TEXT, kind TEXT, extra TEXT, "
-            "PRIMARY KEY (src, dst, kind))"
+            "PRIMARY KEY (src, dst, kind, extra))"
         )
         conn.execute(
             "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)"
@@ -94,8 +96,16 @@ def build_db(db_path: Path, nodes: list[dict], edges: list[dict],
                 "WHERE id = ?",
                 (node["id"],),
             )
+        unique_edges = {}
+        for edge in edges:
+            key = (edge["src"], edge["dst"], edge["kind"],
+                   json.dumps(edge.get("extra") or {}, sort_keys=True))
+            unique_edges[key] = edge
         sorted_edges = sorted(
-            edges, key=lambda e: (e["src"], e["dst"], e["kind"])
+            unique_edges.values(),
+            key=lambda e: (e["src"], e["dst"], e["kind"],
+                           json.dumps(e.get("extra") or {},
+                                      sort_keys=True)),
         )
         for edge in sorted_edges:
             conn.execute(
@@ -115,7 +125,7 @@ def build_db(db_path: Path, nodes: list[dict], edges: list[dict],
         counts = {key: 0 for key in META_KEYS}
         counts["files"] = file_count
         counts["nodes"] = len(nodes)
-        counts["edges"] = len(edges)
+        counts["edges"] = len(sorted_edges)
         for node in nodes:
             meta_key = _KIND_TO_META.get(node["kind"])
             if meta_key is not None:

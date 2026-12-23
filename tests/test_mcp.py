@@ -397,6 +397,10 @@ def _stub_graph_stats(conn):
     return {"nodes": len(nodes), "edges": len(edges), "by_kind": by_kind}
 
 
+def _stub_list_derived_queries(conn, repository=None, table=None):
+    return []
+
+
 STUB_QUERY = SimpleNamespace(
     list_endpoints=_stub_list_endpoints,
     trace_endpoint=_stub_trace_endpoint,
@@ -405,6 +409,7 @@ STUB_QUERY = SimpleNamespace(
     find_bean_injectors=_stub_find_bean_injectors,
     list_entities=_stub_list_entities,
     security_rules=_stub_security_rules,
+    list_derived_queries=_stub_list_derived_queries,
     list_migrations=_stub_list_migrations,
     search_graph=_stub_search_graph,
     graph_stats=_stub_graph_stats,
@@ -418,6 +423,7 @@ EXPECTED_TOOLS = [
     "find_bean_injectors",
     "list_entities",
     "security_rules",
+    "list_derived_queries",
     "list_migrations",
     "search_graph",
     "graph_stats",
@@ -790,8 +796,9 @@ def test_real_search_graph(scanned_db):
 
 def test_real_graph_stats(scanned_db):
     result = mcp_server.graph_stats_tool(db=str(scanned_db))
-    assert result["nodes"] == 91
-    assert result["edges"] == 54
+    assert result["nodes"] == 92
+    assert result["edges"] == 59
+    assert result["derived_queries"] == 1
     assert result["endpoints"] == 5
     assert result["tables"] == 4
 

@@ -21,9 +21,9 @@ Scan a repo and build the graph. Scans are deterministic and rebuild from scratc
 $ spring-graph scan tests/fixtures/demo-app
 Scanned 15 files.
 Graph written to tests/fixtures/demo-app/.springgraph/springgraph.db
-Nodes: 91, edges: 54
+Nodes: 92, edges: 59
 Endpoints: 5, entities: 4, tables: 4, beans: 3
-Security rules: 3, migrations: 1
+Security rules: 3, migrations: 1, derived queries: 1
 ```
 
 ## endpoints
@@ -145,25 +145,41 @@ $ spring-graph migrations
 V1__create_customers_orders: creates customers, order_items, orders, products
 ```
 
+## derived-queries
+
+```bash
+spring-graph derived-queries [--repository <name>] [--table <name>]
+```
+
+List Spring Data derived queries: repository methods whose name encodes the query, such as `findByEmailAndStatus`. Each entry shows the parsed conditions, the entity fields and table columns they touch, sort order, and limits. Nested property paths resolve through relations, so `findByCustomerEmailAddress` reports `customer.emailAddress` and the `customers.email_address` column. Methods carrying `@Query` and default methods are not derived queries. A property that does not resolve against the entity is marked unresolved. With `--json`, each entry carries the full condition list with operators, bound parameter names, tables, and columns.
+
+```text
+$ spring-graph derived-queries
+OrderRepository.findByStatus
+  find Order where status = :status (columns: orders.status)
+  src/main/java/com/example/bookstore/repository/OrderRepository.java:13
+```
+
 ## stats
 
 ```bash
 spring-graph stats
 ```
 
-Counts for the graph: files scanned, nodes, edges, endpoints, entities, tables, beans, security rules, migrations.
+Counts for the graph: files scanned, nodes, edges, endpoints, entities, tables, beans, security rules, migrations, derived queries.
 
 ```text
 $ spring-graph stats
 files: 15
-nodes: 91
-edges: 54
+nodes: 92
+edges: 59
 endpoints: 5
 entities: 4
 tables: 4
 beans: 3
 security_rules: 3
 migrations: 1
+derived_queries: 1
 ```
 
 ## search
@@ -197,6 +213,7 @@ Questions it answers:
 - Which endpoints touch a table: `spring-graph ask "which endpoints touch table orders"` (answer: `4 endpoint(s) touch table orders: GET /api/orders, POST /api/orders, GET /api/orders/search, GET /api/orders/{id}.`)
 - Who injects a bean: `spring-graph ask "who injects passwordEncoder"`
 - List something: `spring-graph ask "list migrations"`, `spring-graph ask "list beans"`
+- Derived queries: `spring-graph ask "list derived queries"`, `spring-graph ask "what does findByStatus query"`, `spring-graph ask "which derived queries touch table orders"`
 
 ## mcp
 

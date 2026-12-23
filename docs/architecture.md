@@ -15,7 +15,7 @@ graph (SQLite + FTS5, .springgraph/springgraph.db)
     |       |
     |       +--> cli (spring-graph)
     |       |
-    |       +--> mcp_server (FastMCP, stdio, 10 tools)
+    |       +--> mcp_server (FastMCP, stdio, 11 tools)
     |
     +--> skill (SKILL.md, installed per agent)
 ```
@@ -26,16 +26,17 @@ graph (SQLite + FTS5, .springgraph/springgraph.db)
 | --- | --- |
 | `java_parser.py` | tree-sitter Java parsing: classes, annotations, methods, fields, calls |
 | `spring_extract.py` | Spring semantics on top of the parser: endpoints, injection, repositories, entities, beans, security |
+| `derived_queries.py` | Spring Data derived query method name parsing: conditions, operators, sort, limits |
 | `migrations.py` | Flyway SQL and Liquibase XML/YAML changelog parsing |
 | `graph.py` | SQLite store: nodes, edges, FTS5 search |
 | `query.py` | Trace, table users, security matching, bean injectors, `ask` router |
 | `cli.py` | The `spring-graph` command line |
-| `mcp_server.py` | MCP server over stdio, ten tools |
+| `mcp_server.py` | MCP server over stdio, eleven tools |
 | `skill.py` | Skill installation into agent skill directories |
 
 ## What the graph contains
 
-Node kinds include class, endpoint, method, repository, entity, table, bean, security_rule, migration, config, and job (for `@Scheduled` methods). Edge kinds include:
+Node kinds include class, endpoint, method, repository, entity, table, bean, security_rule, migration, config, job (for `@Scheduled` methods), and derived_query (for Spring Data derived query methods). Edge kinds include:
 
 - `calls`: a method calls another method.
 - `injects`: a class injects a bean, through a constructor parameter or an `@Autowired` field.
@@ -45,6 +46,9 @@ Node kinds include class, endpoint, method, repository, entity, table, bean, sec
 - `member_of`: an inherited Spring Data method belongs to a repository.
 - `secured_by`: an endpoint is covered by a security rule.
 - `creates`, `alters`, `drops`: a migration changes a table.
+- `has_derived_query`: a repository method is a derived query.
+- `declared_in`: a derived query is declared in a repository.
+- `queries_entity` and `queries_table`: a derived query reads an entity or table.
 
 Injection edges resolve only when the target type is defined in the repo. Otherwise the edge is recorded as unresolved, never guessed. Method calls resolve through fields, parameters, and locals where possible. Calls through reflection, lambdas passed as arguments, and dynamic proxies are recorded as unresolved.
 
@@ -59,6 +63,10 @@ The graph is two SQLite tables (`nodes`, `edges`) plus an FTS5 table for search.
 ## Security matching
 
 Security rules come from `SecurityFilterChain` beans and method annotations (`@PreAuthorize`, `@Secured`). Each endpoint is shown under its most specific matching rule only, which mirrors how Spring applies the first matching rule. In the usual case (a narrow rule plus a catch-all) the result is the same as Spring's declaration order. Rules inside an if/else branch record the branch condition: a `matchesProfiles("prod")` check becomes `prod only` for the then branch and `not prod` for the else branch, and any other condition is recorded as its source text. The condition is shown next to the rule in the `security` command, in `--json` output, and in the `security_rules` MCP tool.
+
+## Derived queries
+
+Repository methods without `@Query` and without a body are parsed as Spring Data derived queries. The subject carries the action (`find`, `count`, `exists`, `delete`, and their synonyms), `Distinct`, and `Top` or `First` limits. The predicate is resolved against the entity property tree, so nested paths (`customer.email`), embedded properties, superclass properties, and collection traversal resolve to real fields and columns, while property names that contain connector or operator words (`brand`, `login`, `origin`) still parse correctly. An underscore forces traversal, as in `findByCustomer_Email`. Operators, `IgnoreCase`, `AllIgnoreCase`, and `OrderBy` sort clauses are recorded, and method parameters are bound to conditions in declaration order, skipping `Pageable` and `Sort`. A property that does not resolve is marked unresolved instead of guessed.
 
 ## Config and secrets
 

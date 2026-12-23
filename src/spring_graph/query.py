@@ -601,6 +601,38 @@ def list_migrations(conn: sqlite3.Connection) -> list[dict]:
     return migrations
 
 
+def list_derived_queries(conn: sqlite3.Connection,
+                         repository: str | None = None,
+                         table: str | None = None) -> list[dict]:
+    """List Spring Data derived queries with their parsed conditions.
+
+    Each entry carries the repository, entity, action, conditions
+    with the entity fields and table columns they touch, sort order,
+    and a readable description. The repository filter matches a
+    repository name or qualified name, case-insensitively, as a
+    substring. The table filter keeps queries touching that table.
+    """
+    queries = []
+    for node in get_nodes(conn, kind="derived_query"):
+        extra = node.get("extra") or {}
+        view = dict(node)
+        view.update(extra)
+        if repository is not None:
+            needle = repository.lower()
+            haystack = (f"{extra.get('repository_name') or ''} "
+                        f"{extra.get('repository') or ''}").lower()
+            if needle not in haystack:
+                continue
+        if table is not None:
+            tables = [name.lower() for name in extra.get("tables") or []]
+            if table.lower() not in tables:
+                continue
+        queries.append(view)
+    queries.sort(key=lambda item: (item.get("repository") or "",
+                                   item.get("name") or ""))
+    return queries
+
+
 def search_graph(conn: sqlite3.Connection, query: str) -> list[dict]:
     """Full-text search over node names, qualified names, and files,
     ordered by rank and capped at 50 results."""
@@ -641,6 +673,8 @@ def graph_stats(conn: sqlite3.Connection) -> dict:
             stats[row["key"]] = int(row["value"])
     except sqlite3.OperationalError:
         stats = {}
+    if stats:
+        stats.setdefault("derived_queries", 0)
     if not stats:
         nodes = get_nodes(conn)
         edges = get_edges(conn)
@@ -657,6 +691,7 @@ def graph_stats(conn: sqlite3.Connection) -> dict:
             "beans": kind_counts.get("bean", 0),
             "security_rules": kind_counts.get("security_rule", 0),
             "migrations": kind_counts.get("migration", 0),
+            "derived_queries": kind_counts.get("derived_query", 0),
         }
     return stats
 
@@ -787,6 +822,48 @@ def ask(conn: sqlite3.Connection, question: str) -> dict:
             "answer": answer,
             "data": injectors,
             "command": f"spring-graph beans --name {bean}",
+        }
+
+    derived = list_derived_queries(conn)
+    if derived:
+        mentioned = [item for item in derived
+                     if item["name"] in question
+                     or item["name"].lower() in lowered]
+        if mentioned and ("derived" in lowered or "query" in lowered
+                          or "queries" in lowered
+                          or "what does" in lowered
+                          or "column" in lowered or "table" in lowered):
+            item = mentioned[0]
+            return {
+                "intent": "derived_query",
+                "answer": (f"{item.get('repository_name')}.{item['name']}: "
+                           f"{item.get('description')}."),
+                "data": item,
+                "command": "spring-graph derived-queries",
+            }
+    if "derived" in lowered:
+        table_match = re.search(r"table\s+([A-Za-z0-9_]+)", lowered)
+        table = table_match.group(1) if table_match else None
+        data = list_derived_queries(conn, table=table)
+        if data:
+            answer = (f"Found {len(data)} derived quer"
+                      f"{'y' if len(data) == 1 else 'ies'}: "
+                      + "; ".join(
+                          f"{item.get('repository_name')}.{item['name']} "
+                          f"({item.get('description')})" for item in data)
+                      + ".")
+        elif table:
+            answer = f"No derived queries touch table {table}."
+        else:
+            answer = "No derived queries found."
+        command = "spring-graph derived-queries"
+        if table:
+            command += f" --table {table}"
+        return {
+            "intent": "list_derived_queries",
+            "answer": answer,
+            "data": data,
+            "command": command,
         }
 
     list_match = re.search(

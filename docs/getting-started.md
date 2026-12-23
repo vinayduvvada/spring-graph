@@ -69,9 +69,9 @@ Expected output:
 ```text
 Scanned 15 files.
 Graph written to tests/fixtures/demo-app/.springgraph/springgraph.db
-Nodes: 91, edges: 54
+Nodes: 92, edges: 59
 Endpoints: 5, entities: 4, tables: 4, beans: 3
-Security rules: 3, migrations: 1
+Security rules: 3, migrations: 1, derived queries: 1
 ```
 
 ```text

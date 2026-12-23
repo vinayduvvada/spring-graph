@@ -181,6 +181,26 @@ def security_rules_tool(db: str | None = None) -> list:
 
 
 @mcp.tool(
+    name="list_derived_queries",
+    description=(
+        "List the Spring Data derived queries in the scanned codebase: "
+        "repository methods like findByEmailAndStatus, parsed into the "
+        "conditions, entity fields, and table columns they touch, with "
+        "sort order and limits. Pass repository to filter to one "
+        "repository, or table to keep only queries touching that table. "
+        "Use this when the question is about what a repository method "
+        "queries or which columns a derived query reads."
+    ),
+)
+def list_derived_queries_tool(
+    db: str | None = None, repository: str | None = None,
+    table: str | None = None,
+) -> list:
+    """List Spring Data derived queries and the columns they touch."""
+    return _call(db, "list_derived_queries", repository, table)
+
+
+@mcp.tool(
     name="list_migrations",
     description=(
         "List the database migrations in the scanned codebase, in version "

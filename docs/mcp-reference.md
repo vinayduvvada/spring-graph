@@ -1,6 +1,6 @@
 # MCP reference
 
-The MCP server speaks MCP over stdio and exposes ten tools, each returning JSON. Run `spring-graph scan` first, then start the server in the same directory. The server reads the graph from `.springgraph/springgraph.db` in the current directory, or from the path in `SPRING_GRAPH_DB`.
+The MCP server speaks MCP over stdio and exposes eleven tools, each returning JSON. Run `spring-graph scan` first, then start the server in the same directory. The server reads the graph from `.springgraph/springgraph.db` in the current directory, or from the path in `SPRING_GRAPH_DB`.
 
 ```bash
 spring-graph scan .
@@ -18,6 +18,7 @@ spring-graph mcp
 | `find_bean_injectors` | `bean` | Which classes inject a bean |
 | `list_entities` | none | Which entities exist and their tables |
 | `security_rules` | none | Which endpoints are public and which are secured |
+| `list_derived_queries` | `repository`, `table` (both optional) | Which Spring Data derived queries exist, the conditions they encode, and the entity fields and table columns they touch |
 | `list_migrations` | none | Which migrations exist and what they change |
 | `search_graph` | `query` | Full-text search over the graph |
 | `graph_stats` | none | Overview counts |

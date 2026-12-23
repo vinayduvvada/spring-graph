@@ -22,6 +22,7 @@ from spring_graph.query import (
     find_table_users,
     graph_stats,
     list_beans,
+    list_derived_queries,
     list_endpoints,
     list_entities,
     list_migrations,
@@ -30,7 +31,7 @@ from spring_graph.query import (
     trace_endpoint,
 )
 
-VERSION = "0.1.2"
+VERSION = "0.2.0"
 
 
 def _default_db() -> Path:
@@ -94,7 +95,8 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     print(f"Endpoints: {stats['endpoints']}, entities: {stats['entities']}, "
           f"tables: {stats['tables']}, beans: {stats['beans']}")
     print(f"Security rules: {stats['security_rules']}, "
-          f"migrations: {stats['migrations']}")
+          f"migrations: {stats['migrations']}, "
+          f"derived queries: {stats.get('derived_queries', 0)}")
     return 0
 
 
@@ -343,6 +345,32 @@ def _cmd_migrations(args: argparse.Namespace) -> int:
         conn.close()
 
 
+def _cmd_derived_queries(args: argparse.Namespace) -> int:
+    conn = _require_db(_resolve_db(args))
+    if conn is None:
+        return 1
+    try:
+        queries = list_derived_queries(conn, repository=args.repository,
+                                       table=args.table)
+        if _emit(queries, args) == 0:
+            return 0
+        if not queries:
+            print("No derived queries found.")
+            return 0
+        for item in queries:
+            repository = item.get("repository_name") or "Repository"
+            print(f"{repository}.{item['name']}")
+            print(f"  {item.get('description')}")
+            if item.get("parameter_mismatch"):
+                print("  warning: parameter count does not match the "
+                      "conditions in the method name")
+            if item.get("file"):
+                print(f"  {item['file']}:{item['line']}")
+        return 0
+    finally:
+        conn.close()
+
+
 def _cmd_stats(args: argparse.Namespace) -> int:
     conn = _require_db(_resolve_db(args))
     if conn is None:
@@ -352,7 +380,8 @@ def _cmd_stats(args: argparse.Namespace) -> int:
         if _emit(stats, args) == 0:
             return 0
         for key in ("files", "nodes", "edges", "endpoints", "entities",
-                    "tables", "beans", "security_rules", "migrations"):
+                    "tables", "beans", "security_rules", "migrations",
+                    "derived_queries"):
             print(f"{key}: {stats.get(key, 0)}")
         return 0
     finally:
@@ -519,6 +548,19 @@ def build_parser() -> argparse.ArgumentParser:
     migrations.add_argument("--json", action="store_true",
                            help="print JSON instead of human readable output")
     migrations.set_defaults(func=_cmd_migrations)
+
+    derived = sub.add_parser(
+        "derived-queries",
+        help="list Spring Data derived queries and the columns they touch")
+    derived.add_argument("--repository", default=None,
+                         help="only queries declared in this repository")
+    derived.add_argument("--table", default=None,
+                         help="only queries touching this table")
+    derived.add_argument("--db", default=None,
+                         help="path to the graph database")
+    derived.add_argument("--json", action="store_true",
+                         help="print JSON instead of human readable output")
+    derived.set_defaults(func=_cmd_derived_queries)
 
     stats = sub.add_parser("stats", help="show graph statistics")
     stats.add_argument("--db", default=None, help="path to the graph database")

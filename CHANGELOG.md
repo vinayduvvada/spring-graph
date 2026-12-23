@@ -4,6 +4,17 @@ All notable changes to spring-graph are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
+### Added
+
+- Spring Data derived query parsing. Repository methods such as `findByEmailAndStatus` and `findDistinctTop3ByStatusOrderByCreatedAtDesc` are parsed into conditions, operators, sort order, and limits, and resolved to the entity fields and table columns they touch, including nested paths like `customer.email`, embedded and superclass properties, and collection traversal. Surfaced in the new `derived-queries` CLI command (with `--repository` and `--table` filters), the `ask` router, graph stats, and the new `list_derived_queries` MCP tool, which brings the server to eleven tools. Methods carrying `@Query` and default methods are not derived queries, and unresolved properties are marked instead of guessed.
+- Repository detection now also covers `ListCrudRepository`, `ListPagingAndSortingRepository`, and the marker `Repository` interface, and a repository that extends several interfaces resolves to its Spring Data base.
+
+### Fixed
+
+- Graph edges that share source, target, and kind but carry different extra data are all stored instead of colliding on the edges primary key. Identical edges are still deduplicated.
+
 ## [0.1.2] - 2026-12-15
 
 ### Fixed

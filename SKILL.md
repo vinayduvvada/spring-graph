@@ -1,6 +1,6 @@
 ---
 name: spring-graph
-description: Answer factual questions about a Spring Boot codebase by querying a deterministic, local knowledge graph built from its source. Use when the user asks what an endpoint does, which tables code touches, who uses a bean, or whether an endpoint is public.
+description: Answer factual questions about a Spring Boot codebase by querying a deterministic, local knowledge graph built from its source. Use when the user asks what an endpoint does, which tables code touches, who uses a bean, whether an endpoint is public, or what a Spring Data derived query method reads.
 ---
 
 # spring-graph
@@ -8,7 +8,8 @@ description: Answer factual questions about a Spring Boot codebase by querying a
 spring-graph turns a Spring Boot codebase into a queryable knowledge graph
 that lives in a local SQLite database. It scans Java source, configuration,
 and Flyway migrations, and records endpoints, methods, repositories,
-entities, tables, beans, security rules, and migrations as nodes and edges.
+entities, tables, beans, security rules, derived queries, and migrations
+as nodes and edges.
 
 ## When to use it
 
@@ -44,6 +45,8 @@ code as written, not the system as running.
 | Who injects bean X? | `find_bean_injectors` |
 | Which classes map to which tables? | `list_entities` |
 | Is endpoint METHOD PATH public, and which role does it need? | `security_rules` plus `trace_endpoint` |
+| What does derived query method X read, and which columns does it touch? | `list_derived_queries` |
+| Which derived queries touch table X? | `list_derived_queries` with `table` set to X |
 | Which migrations created the schema? | `list_migrations` |
 | Where is class, method, or bean X? | `search_graph` |
 | How big is this codebase, and what is in it? | `graph_stats` |

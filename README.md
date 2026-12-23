@@ -52,7 +52,7 @@ Full docs live in [`docs/`](docs/index.md):
 
 - [Getting started](docs/getting-started.md): install, first scan, first questions.
 - [CLI reference](docs/cli-reference.md): every command, with flags and real example output.
-- [MCP reference](docs/mcp-reference.md): the ten MCP tools, their parameters, and client setup.
+- [MCP reference](docs/mcp-reference.md): the eleven MCP tools, their parameters, and client setup.
 - [Architecture](docs/architecture.md): how the parser, graph store, and query layer fit together.
 
 ## Example
@@ -63,9 +63,9 @@ The repo ships a small synthetic bookstore app under `tests/fixtures/demo-app/`.
 $ spring-graph scan tests/fixtures/demo-app
 Scanned 15 files.
 Graph written to tests/fixtures/demo-app/.springgraph/springgraph.db
-Nodes: 91, edges: 54
+Nodes: 92, edges: 59
 Endpoints: 5, entities: 4, tables: 4, beans: 3
-Security rules: 3, migrations: 1
+Security rules: 3, migrations: 1, derived queries: 1
 ```
 
 Ask questions:
@@ -116,6 +116,7 @@ The parser is deterministic tree-sitter Java, plus config and migration parsing:
 - **Injection**: constructor parameters and `@Autowired` fields, resolved to in-repo types when possible, otherwise recorded as unresolved, never guessed.
 - **Calls**: method calls resolved through fields, parameters, and locals where possible. Calls to inherited Spring Data methods (`findAll`, `save`, `findById`) are recorded as inherited method nodes so traces reach the repository.
 - **Repositories**: interfaces extending `JpaRepository` and friends, linked to their entity. Native `@Query` SQL is scanned for table names as weak edges.
+- **Derived queries**: Spring Data method names such as `findByEmailAndStatus` and `findDistinctTop3ByStatusOrderByCreatedAtDesc`, parsed into conditions, operators, sort order, and limits, and resolved to the entity fields and table columns they touch, including nested paths like `customer.email`. Methods carrying `@Query` and default methods are not derived queries, and a property that does not resolve is marked unresolved rather than guessed.
 - **Entities**: `@Table` and `@Column` mappings, relationships (`@OneToMany`, `@ManyToOne`, and the rest) as entity to entity edges.
 - **Beans**: `@Bean` methods in `@Configuration` classes, linked to their config class and return type.
 - **Security**: `SecurityFilterChain` beans with `requestMatchers` chains (including the lambda style), `@PreAuthorize` and `@Secured` on methods. Rules are matched to endpoints with Ant-style patterns, and each endpoint is shown under its most specific matching rule, which mirrors how Spring applies the first matching rule. Rules inside an if/else branch record the branch condition, so a prod/dev split on `matchesProfiles("prod")` shows as `prod only` for the then branch and `not prod` for the else branch.
@@ -135,6 +136,7 @@ spring-graph beans [--name X]      list beans, optionally filtered by name
 spring-graph entities              list entities and their tables
 spring-graph security              list security rules and their endpoints
 spring-graph migrations            list migrations and the tables they change
+spring-graph derived-queries       list derived queries and the columns they touch
 spring-graph stats                 counts: files, nodes, edges, endpoints, tables
 spring-graph search <text>         full-text search over the graph
 spring-graph ask "<question>"      answer a common question in plain language
@@ -147,7 +149,7 @@ spring-graph --version             print the version
 
 ## MCP server
 
-The server speaks MCP over stdio and exposes ten tools, each returning JSON:
+The server speaks MCP over stdio and exposes eleven tools, each returning JSON:
 
 | Tool | Answers |
 | --- | --- |
@@ -158,6 +160,7 @@ The server speaks MCP over stdio and exposes ten tools, each returning JSON:
 | `find_bean_injectors` | Who injects a bean |
 | `list_entities` | Which entities exist and their tables |
 | `security_rules` | Which endpoints are public and which are secured |
+| `list_derived_queries` | Which derived queries exist and which columns they touch |
 | `list_migrations` | Which migrations exist and what they change |
 | `search_graph` | Full-text search over the graph |
 | `graph_stats` | Overview counts |
@@ -211,7 +214,7 @@ graph (SQLite + FTS5, .springgraph/springgraph.db)
     |       |
     |       +--> cli (spring-graph)
     |       |
-    |       +--> mcp_server (FastMCP, stdio, 10 tools)
+    |       +--> mcp_server (FastMCP, stdio, 11 tools)
     |
     +--> skill (SKILL.md, installed per agent)
 ```
@@ -230,6 +233,7 @@ The graph is rebuilt from scratch on every scan, so it never drifts from the cod
 - Security rule matching uses the most specific matching rule, which approximates Spring declaration order. In the usual case (a narrow rule plus a catch-all) the result is the same.
 - Liquibase YAML parsing covers the common changelog shapes (`changeSet`, `createTable`, `addColumn`, `dropTable`, `createIndex`). Unusual YAML constructs are skipped rather than misread.
 - The graph is a static picture. It does not know runtime profiles, conditional beans, or which code actually runs. The one exception is security rules, which record the branch condition of an enclosing if, such as a Spring profile check.
+- Derived query parsing resolves properties against entity fields and getters, including embedded and superclass properties. `@AttributeOverride` column renames and custom repository fragment implementations are not modeled, and a property that does not resolve is reported as unresolved.
 - SQLite is single-writer. That fits a local tool, but do not point two writers at one database file.
 
 ## Development
@@ -240,7 +244,7 @@ python -m venv .venv
 .venv/bin/python -m pytest
 ```
 
-Tests use only the synthetic bookstore app under `tests/fixtures/demo-app/` and inline temp files. See `CONTRIBUTING.md` for the ground rules.
+Tests use only the synthetic bookstore app under `tests/fixtures/demo-app/`, the derived query fixture under `tests/fixtures/derived-query-app/`, and inline temp files. See `CONTRIBUTING.md` for the ground rules.
 
 ## License
 
