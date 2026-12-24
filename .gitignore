@@ -11,6 +11,10 @@ build/
 .coverage
 htmlcov/
 
+# Java (demo app compile output)
+*.class
+target/
+
 # spring-graph scan output
 .springgraph/
 
