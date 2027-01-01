@@ -1,6 +1,6 @@
 # MCP reference
 
-The MCP server speaks MCP over stdio and exposes eleven tools, each returning JSON. Run `spring-graph scan` first, then start the server in the same directory. The server reads the graph from `.springgraph/springgraph.db` in the current directory, or from the path in `SPRING_GRAPH_DB`.
+The MCP server speaks MCP over stdio and exposes twelve tools, each returning JSON. Run `spring-graph scan` first. The server reads the graph from the path in `SPRING_GRAPH_DB` when set, and otherwise auto-discovers `.springgraph/springgraph.db` from the current directory, a parent directory, or a single scanned subfolder.
 
 ```bash
 spring-graph scan .
@@ -19,6 +19,7 @@ spring-graph mcp
 | `list_entities` | none | Which entities exist and their tables |
 | `security_rules` | none | Which endpoints are public and which are secured |
 | `list_derived_queries` | `repository`, `table` (both optional) | Which Spring Data derived queries exist, the conditions they encode, and the entity fields and table columns they touch |
+| `list_jobs` | `kind`, `topic`, `event` (all optional) | Which scheduled jobs, event listeners, and Kafka consumers exist, with cron or rate, event type, topics, and consumer group |
 | `list_migrations` | none | Which migrations exist and what they change |
 | `search_graph` | `query` | Full-text search over the graph |
 | `graph_stats` | none | Overview counts |
@@ -65,6 +66,6 @@ This copies `SKILL.md` into the skill directories for Claude Code, Cursor, Codex
 
 ## Notes
 
-- The server reads the graph from the current directory. Start the agent in the scanned repo, or set `SPRING_GRAPH_DB` to the database path.
+- The server auto-discovers the graph from the current directory, a parent directory, or a single scanned subfolder. Set `SPRING_GRAPH_DB` to pin a specific database.
 - The tool is deterministic: it returns what the code says, and the agent does the language understanding.
-- There is no per-project discovery beyond the current directory and `SPRING_GRAPH_DB`.
+- Discovery never guesses between two scanned subfolders. It reports what was searched, and `SPRING_GRAPH_DB` or the `db` argument picks one.

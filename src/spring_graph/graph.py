@@ -21,6 +21,7 @@ META_KEYS = (
     "security_rules",
     "migrations",
     "derived_queries",
+    "jobs",
 )
 
 _KIND_TO_META = {
@@ -31,7 +32,50 @@ _KIND_TO_META = {
     "security_rule": "security_rules",
     "migration": "migrations",
     "derived_query": "derived_queries",
+    "job": "jobs",
 }
+
+DB_RELATIVE_PATH = Path(".springgraph") / "springgraph.db"
+
+
+def discover_db(start: Path | None = None) -> tuple[Path | None, list[Path]]:
+    """Find the nearest graph database, or report what was searched.
+
+    Search order: the start directory, then each parent directory,
+    then the immediate child directories of the start directory. The
+    child step only succeeds when exactly one child holds a database,
+    so scanning a subfolder and then running a query from the parent
+    works, while two scanned subfolders stay ambiguous instead of
+    silently picking one. Returns (path, searched) where path is None
+    when nothing was found or the child step was ambiguous, and
+    searched lists every candidate checked plus any ambiguous child
+    databases that were found.
+    """
+    start = Path(start) if start is not None else Path.cwd()
+    start = start.resolve()
+    searched: list[Path] = []
+    for directory in (start, *start.parents):
+        candidate = directory / DB_RELATIVE_PATH
+        searched.append(candidate)
+        if candidate.is_file():
+            return candidate, searched
+    child_dbs: list[Path] = []
+    try:
+        children = sorted(
+            (child for child in start.iterdir() if child.is_dir()),
+            key=lambda child: child.name)
+    except OSError:
+        children = []
+    for child in children:
+        if child.name == ".springgraph":
+            continue
+        candidate = child / DB_RELATIVE_PATH
+        searched.append(candidate)
+        if candidate.is_file():
+            child_dbs.append(candidate)
+    if len(child_dbs) == 1:
+        return child_dbs[0], searched
+    return None, searched
 
 
 def node_id(kind: str, qualified_name: str) -> str:

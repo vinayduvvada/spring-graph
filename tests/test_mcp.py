@@ -424,6 +424,7 @@ EXPECTED_TOOLS = [
     "list_entities",
     "security_rules",
     "list_derived_queries",
+    "list_jobs",
     "list_migrations",
     "search_graph",
     "graph_stats",
@@ -797,7 +798,8 @@ def test_real_search_graph(scanned_db):
 def test_real_graph_stats(scanned_db):
     result = mcp_server.graph_stats_tool(db=str(scanned_db))
     assert result["nodes"] == 92
-    assert result["edges"] == 59
+    assert result["edges"] == 61
+    assert result["jobs"] == 1
     assert result["derived_queries"] == 1
     assert result["endpoints"] == 5
     assert result["tables"] == 4

@@ -8,6 +8,7 @@ so the rest of the CLI keeps working without them.
 
 import argparse
 import inspect
+import os
 import json
 import shutil
 import signal
@@ -16,7 +17,7 @@ import tempfile
 from importlib.resources import files
 from pathlib import Path
 
-from spring_graph.graph import build_db, open_db
+from spring_graph.graph import build_db, discover_db, open_db
 from spring_graph.query import (
     ask,
     find_table_users,
@@ -25,32 +26,63 @@ from spring_graph.query import (
     list_derived_queries,
     list_endpoints,
     list_entities,
+    list_jobs,
     list_migrations,
     search_graph,
     security_rules,
     trace_endpoint,
 )
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 
 def _default_db() -> Path:
     return Path.cwd() / ".springgraph" / "springgraph.db"
 
 
+def _explicit_db(args: argparse.Namespace) -> Path | None:
+    """Return the database named by --db or SPRING_GRAPH_DB, if any."""
+    db = getattr(args, "db", None) or getattr(args, "global_db", None) \
+        or os.environ.get("SPRING_GRAPH_DB")
+    return Path(db) if db else None
+
+
 def _resolve_db(args: argparse.Namespace) -> Path:
-    db = getattr(args, "db", None) or getattr(args, "global_db", None)
-    return Path(db) if db else _default_db()
+    explicit = _explicit_db(args)
+    if explicit is not None:
+        return explicit
+    discovered, _searched = discover_db()
+    return discovered if discovered is not None else _default_db()
 
 
-def _require_db(db_path: Path):
-    """Open the database, or print the scan-first error and return None."""
+def _require_db(db_path: Path, args: argparse.Namespace | None = None):
+    """Open the database, or print the scan-first error and return None.
+
+    When no database was named explicitly, the error lists every
+    location auto-discovery searched, including ambiguous child scan
+    roots, so the fix is obvious: scan, cd, or pass --db.
+    """
     if not db_path.exists():
-        print(
-            f"error: no graph database found at {db_path}. "
-            "Run `spring-graph scan <path>` first to build one.",
-            file=sys.stderr,
-        )
+        if args is not None and _explicit_db(args) is None:
+            _found, searched = discover_db()
+            ambiguous = [str(path) for path in searched if path.is_file()]
+            print("error: no graph database found. Searched:",
+                  file=sys.stderr)
+            for path in searched:
+                print(f"  {path}", file=sys.stderr)
+            if ambiguous:
+                print("More than one child scan root has a database; "
+                      "pass --db with one of:", file=sys.stderr)
+                for path in ambiguous:
+                    print(f"  {path}", file=sys.stderr)
+            print("Run `spring-graph scan <path>` first to build one, "
+                  "or pass --db <path>.", file=sys.stderr)
+        else:
+            print(
+                f"error: no graph database found at {db_path}. "
+                "Run `spring-graph scan <path>` first to build one.",
+                file=sys.stderr,
+            )
         return None
     return open_db(db_path)
 
@@ -78,10 +110,9 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         print(f"error: path does not exist: {root}", file=sys.stderr)
         return 1
     result = scan_repository(root)
-    db_path = _resolve_db(args)
-    if getattr(args, "db", None) is None and \
-            getattr(args, "global_db", None) is None:
-        db_path = root / ".springgraph" / "springgraph.db"
+    explicit = _explicit_db(args)
+    db_path = explicit if explicit is not None else \
+        root / ".springgraph" / "springgraph.db"
     build_db(db_path, result.get("nodes", []), result.get("edges", []),
              files=result.get("files"))
     conn = open_db(db_path)
@@ -96,7 +127,8 @@ def _cmd_scan(args: argparse.Namespace) -> int:
           f"tables: {stats['tables']}, beans: {stats['beans']}")
     print(f"Security rules: {stats['security_rules']}, "
           f"migrations: {stats['migrations']}, "
-          f"derived queries: {stats.get('derived_queries', 0)}")
+          f"derived queries: {stats.get('derived_queries', 0)}, "
+          f"jobs: {stats.get('jobs', 0)}")
     return 0
 
 
@@ -190,7 +222,7 @@ def _cmd_demo(args: argparse.Namespace) -> int:
 
 
 def _cmd_endpoints(args: argparse.Namespace) -> int:
-    conn = _require_db(_resolve_db(args))
+    conn = _require_db(_resolve_db(args), args)
     if conn is None:
         return 1
     try:
@@ -213,7 +245,7 @@ def _cmd_endpoints(args: argparse.Namespace) -> int:
 
 
 def _cmd_trace(args: argparse.Namespace) -> int:
-    conn = _require_db(_resolve_db(args))
+    conn = _require_db(_resolve_db(args), args)
     if conn is None:
         return 1
     try:
@@ -239,7 +271,7 @@ def _cmd_trace(args: argparse.Namespace) -> int:
 
 
 def _cmd_table(args: argparse.Namespace) -> int:
-    conn = _require_db(_resolve_db(args))
+    conn = _require_db(_resolve_db(args), args)
     if conn is None:
         return 1
     try:
@@ -259,7 +291,7 @@ def _cmd_table(args: argparse.Namespace) -> int:
 
 
 def _cmd_beans(args: argparse.Namespace) -> int:
-    conn = _require_db(_resolve_db(args))
+    conn = _require_db(_resolve_db(args), args)
     if conn is None:
         return 1
     try:
@@ -278,7 +310,7 @@ def _cmd_beans(args: argparse.Namespace) -> int:
 
 
 def _cmd_entities(args: argparse.Namespace) -> int:
-    conn = _require_db(_resolve_db(args))
+    conn = _require_db(_resolve_db(args), args)
     if conn is None:
         return 1
     try:
@@ -296,7 +328,7 @@ def _cmd_entities(args: argparse.Namespace) -> int:
 
 
 def _cmd_security(args: argparse.Namespace) -> int:
-    conn = _require_db(_resolve_db(args))
+    conn = _require_db(_resolve_db(args), args)
     if conn is None:
         return 1
     try:
@@ -321,7 +353,7 @@ def _cmd_security(args: argparse.Namespace) -> int:
 
 
 def _cmd_migrations(args: argparse.Namespace) -> int:
-    conn = _require_db(_resolve_db(args))
+    conn = _require_db(_resolve_db(args), args)
     if conn is None:
         return 1
     try:
@@ -346,7 +378,7 @@ def _cmd_migrations(args: argparse.Namespace) -> int:
 
 
 def _cmd_derived_queries(args: argparse.Namespace) -> int:
-    conn = _require_db(_resolve_db(args))
+    conn = _require_db(_resolve_db(args), args)
     if conn is None:
         return 1
     try:
@@ -371,8 +403,40 @@ def _cmd_derived_queries(args: argparse.Namespace) -> int:
         conn.close()
 
 
+_JOB_KIND_LABELS = {
+    "scheduled": "scheduled",
+    "listener": "event listener",
+    "transactional_listener": "transactional event listener",
+    "kafka_listener": "Kafka listener",
+}
+
+
+def _cmd_jobs(args: argparse.Namespace) -> int:
+    conn = _require_db(_resolve_db(args), args)
+    if conn is None:
+        return 1
+    try:
+        jobs = list_jobs(conn, kind=args.kind, topic=args.topic,
+                         event=args.event)
+        if _emit(jobs, args) == 0:
+            return 0
+        if not jobs:
+            print("No jobs or listeners found.")
+            return 0
+        for job in jobs:
+            label = _JOB_KIND_LABELS.get(job.get("kind"), job.get("kind"))
+            print(f"{job.get('class_name')}.{job['name']} [{label}]")
+            if job.get("description"):
+                print(f"  {job['description']}")
+            if job.get("file"):
+                print(f"  {job['file']}:{job['line']}")
+        return 0
+    finally:
+        conn.close()
+
+
 def _cmd_stats(args: argparse.Namespace) -> int:
-    conn = _require_db(_resolve_db(args))
+    conn = _require_db(_resolve_db(args), args)
     if conn is None:
         return 1
     try:
@@ -381,7 +445,7 @@ def _cmd_stats(args: argparse.Namespace) -> int:
             return 0
         for key in ("files", "nodes", "edges", "endpoints", "entities",
                     "tables", "beans", "security_rules", "migrations",
-                    "derived_queries"):
+                    "derived_queries", "jobs"):
             print(f"{key}: {stats.get(key, 0)}")
         return 0
     finally:
@@ -389,7 +453,7 @@ def _cmd_stats(args: argparse.Namespace) -> int:
 
 
 def _cmd_search(args: argparse.Namespace) -> int:
-    conn = _require_db(_resolve_db(args))
+    conn = _require_db(_resolve_db(args), args)
     if conn is None:
         return 1
     try:
@@ -409,7 +473,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
 
 
 def _cmd_ask(args: argparse.Namespace) -> int:
-    conn = _require_db(_resolve_db(args))
+    conn = _require_db(_resolve_db(args), args)
     if conn is None:
         return 1
     try:
@@ -427,7 +491,7 @@ def _cmd_ui(args: argparse.Namespace) -> int:
     from spring_graph.ui import export_ui
 
     db_path = _resolve_db(args)
-    conn = _require_db(db_path)
+    conn = _require_db(db_path, args)
     if conn is None:
         return 1
     try:
@@ -460,7 +524,12 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
-    db_path = _resolve_db(args)
+    # Pin only a named or discovered database. With neither, leave the
+    # server unpinned so each tool call auto-discovers, which also
+    # picks up a scan that happens after the server starts.
+    db_path = _explicit_db(args)
+    if db_path is None:
+        db_path, _searched = discover_db()
     try:
         params = inspect.signature(run).parameters
     except (TypeError, ValueError):
@@ -588,6 +657,22 @@ def build_parser() -> argparse.ArgumentParser:
     derived.add_argument("--json", action="store_true",
                          help="print JSON instead of human readable output")
     derived.set_defaults(func=_cmd_derived_queries)
+
+    jobs = sub.add_parser(
+        "jobs",
+        help="list scheduled jobs and event or Kafka listeners")
+    jobs.add_argument(
+        "--kind", default=None,
+        help="only this kind: scheduled, event, transactional, or kafka")
+    jobs.add_argument("--topic", default=None,
+                      help="only Kafka listeners consuming this topic")
+    jobs.add_argument("--event", default=None,
+                      help="only listeners for this event type")
+    jobs.add_argument("--db", default=None,
+                      help="path to the graph database")
+    jobs.add_argument("--json", action="store_true",
+                      help="print JSON instead of human readable output")
+    jobs.set_defaults(func=_cmd_jobs)
 
     stats = sub.add_parser("stats", help="show graph statistics")
     stats.add_argument("--db", default=None, help="path to the graph database")

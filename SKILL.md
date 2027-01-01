@@ -1,6 +1,6 @@
 ---
 name: spring-graph
-description: Answer factual questions about a Spring Boot codebase by querying a deterministic, local knowledge graph built from its source. Use when the user asks what an endpoint does, which tables code touches, who uses a bean, whether an endpoint is public, or what a Spring Data derived query method reads.
+description: Answer factual questions about a Spring Boot codebase by querying a deterministic, local knowledge graph built from its source. Use when the user asks what an endpoint does, which tables code touches, who uses a bean, whether an endpoint is public, what a Spring Data derived query method reads, what runs on a schedule, what listens for an event, or who consumes a Kafka topic.
 ---
 
 # spring-graph
@@ -8,8 +8,8 @@ description: Answer factual questions about a Spring Boot codebase by querying a
 spring-graph turns a Spring Boot codebase into a queryable knowledge graph
 that lives in a local SQLite database. It scans Java source, configuration,
 and Flyway migrations, and records endpoints, methods, repositories,
-entities, tables, beans, security rules, derived queries, and migrations
-as nodes and edges.
+entities, tables, beans, security rules, derived queries, scheduled
+jobs, event and Kafka listeners, topics, and migrations as nodes and edges.
 
 ## When to use it
 
@@ -47,6 +47,9 @@ code as written, not the system as running.
 | Is endpoint METHOD PATH public, and which role does it need? | `security_rules` plus `trace_endpoint` |
 | What does derived query method X read, and which columns does it touch? | `list_derived_queries` |
 | Which derived queries touch table X? | `list_derived_queries` with `table` set to X |
+| What scheduled jobs exist? | `list_jobs` with `kind` set to `scheduled` |
+| Who listens for event X? | `list_jobs` with `event` set to X |
+| Who consumes Kafka topic X? | `list_jobs` with `topic` set to X |
 | Which migrations created the schema? | `list_migrations` |
 | Where is class, method, or bean X? | `search_graph` |
 | How big is this codebase, and what is in it? | `graph_stats` |
@@ -121,9 +124,10 @@ claude mcp add spring-graph -- spring-graph mcp
 ```
 
 The server reads the database from the `SPRING_GRAPH_DB` environment
-variable when set, or from `./.springgraph/springgraph.db` in the current
-directory otherwise. Point it at the database of the repo you are asking
-about, or pass the `db` argument to a tool call.
+variable when set, and otherwise auto-discovers
+`.springgraph/springgraph.db` from the current directory, a parent
+directory, or a single scanned subfolder. Point it at the database of
+the repo you are asking about, or pass the `db` argument to a tool call.
 
 ## How it works
 

@@ -28,6 +28,7 @@ LAYERS = [
     ("security_rule", "Security rules", "#dc2626"),
     ("migration", "Migrations", "#65a30d"),
     ("job", "Jobs and listeners", "#ea580c"),
+    ("topic", "Kafka topics", "#c2410c"),
     ("config", "Config", "#64748b"),
     ("method", "Methods", "#94a3b8"),
     ("class", "Classes", "#475569"),
@@ -59,6 +60,8 @@ def node_layer(node: dict) -> str:
 
 def _label(node: dict) -> str:
     extra = node.get("extra") or {}
+    if node.get("kind") == "job" and extra.get("description"):
+        return f"{node.get('name')} ({extra['description']})"
     if node.get("kind") == "endpoint":
         method = extra.get("http_method") or ""
         path = extra.get("path") or node.get("name") or ""

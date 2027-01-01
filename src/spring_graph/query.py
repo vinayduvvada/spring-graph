@@ -633,6 +633,67 @@ def list_derived_queries(conn: sqlite3.Connection,
     return queries
 
 
+_JOB_KIND_ALIASES = {
+    "scheduled": "scheduled",
+    "schedule": "scheduled",
+    "cron": "scheduled",
+    "listener": "listener",
+    "event": "listener",
+    "event_listener": "listener",
+    "transactional": "transactional_listener",
+    "transactional_listener": "transactional_listener",
+    "kafka": "kafka_listener",
+    "kafka_listener": "kafka_listener",
+}
+
+
+def list_jobs(conn: sqlite3.Connection, kind: str | None = None,
+              topic: str | None = None,
+              event: str | None = None) -> list[dict]:
+    """List scheduled jobs and event or Kafka listeners.
+
+    Each entry carries the job kind, containing class and method, and
+    the kind specific facts: cron or rate for scheduled jobs, event
+    type and condition for listeners, topics and group for Kafka
+    consumers. The kind filter accepts aliases such as kafka, cron,
+    and event. The topic filter matches a consumed topic or topic
+    pattern, and the event filter matches an event type name, both
+    case-insensitively as substrings.
+    """
+    wanted_kind = None
+    if kind is not None:
+        wanted_kind = _JOB_KIND_ALIASES.get(
+            kind.strip().lower().replace("-", "_").replace(" ", "_"))
+        if wanted_kind is None:
+            return []
+    jobs = []
+    for node in get_nodes(conn, kind="job"):
+        extra = node.get("extra") or {}
+        view = dict(node)
+        view.update(extra)
+        if wanted_kind is not None and extra.get("kind") != wanted_kind:
+            continue
+        if topic is not None:
+            needle = topic.lower()
+            haystack = " ".join(
+                list(extra.get("topics") or [])
+                + [extra.get("topic_pattern") or ""]).lower()
+            if needle not in haystack:
+                continue
+        if event is not None:
+            needle = event.lower()
+            haystack = " ".join(
+                list(extra.get("event_types") or [])
+                + [extra.get("event_type_qn") or ""]).lower()
+            if needle not in haystack:
+                continue
+        jobs.append(view)
+    jobs.sort(key=lambda item: (item.get("kind") or "",
+                                item.get("class") or "",
+                                item.get("name") or ""))
+    return jobs
+
+
 def search_graph(conn: sqlite3.Connection, query: str) -> list[dict]:
     """Full-text search over node names, qualified names, and files,
     ordered by rank and capped at 50 results."""
@@ -675,6 +736,7 @@ def graph_stats(conn: sqlite3.Connection) -> dict:
         stats = {}
     if stats:
         stats.setdefault("derived_queries", 0)
+        stats.setdefault("jobs", 0)
     if not stats:
         nodes = get_nodes(conn)
         edges = get_edges(conn)
@@ -692,6 +754,7 @@ def graph_stats(conn: sqlite3.Connection) -> dict:
             "security_rules": kind_counts.get("security_rule", 0),
             "migrations": kind_counts.get("migration", 0),
             "derived_queries": kind_counts.get("derived_query", 0),
+            "jobs": kind_counts.get("job", 0),
         }
     return stats
 
@@ -822,6 +885,59 @@ def ask(conn: sqlite3.Connection, question: str) -> dict:
             "answer": answer,
             "data": injectors,
             "command": f"spring-graph beans --name {bean}",
+        }
+
+    job_kind = None
+    job_topic = None
+    job_event = None
+    if "kafka" in lowered or re.search(r"\btopic\b", lowered):
+        job_kind = "kafka"
+        topic_match = re.search(r"topic\s+([A-Za-z0-9_.\-]+)", lowered)
+        if topic_match is not None and topic_match.group(1) not in (
+                "listeners", "listener", "consumers", "consumer"):
+            job_topic = topic_match.group(1).rstrip("?.,")
+    elif "transactional" in lowered and "listener" in lowered:
+        job_kind = "transactional"
+    elif "scheduled" in lowered or "cron" in lowered:
+        job_kind = "scheduled"
+    elif "event listener" in lowered or "listens" in lowered \
+            or "listen" in lowered:
+        job_kind = "event"
+        event_match = re.search(
+            r"listen(?:s|ing)?\s+(?:to|for)\s+([A-Za-z0-9_.]+)",
+            question, re.IGNORECASE)
+        if event_match is not None:
+            job_event = event_match.group(1).rstrip("?.,")
+    elif re.search(r"\bjobs\b", lowered) or "listeners" in lowered:
+        job_kind = None
+        job_topic = ""
+    if job_kind is not None or job_topic == "":
+        data = list_jobs(conn, kind=job_kind,
+                         topic=job_topic or None, event=job_event)
+        label = {"scheduled": "scheduled job", "event": "event listener",
+                 "transactional": "transactional event listener",
+                 "kafka": "Kafka listener"}.get(job_kind, "job or listener")
+        if data:
+            answer = (f"Found {len(data)} {label}"
+                      f"{'s' if len(data) != 1 else ''}: "
+                      + "; ".join(
+                          f"{item.get('class_name')}.{item['name']} "
+                          f"({item.get('description')})" for item in data)
+                      + ".")
+        else:
+            answer = f"No {label}s found."
+        command = "spring-graph jobs"
+        if job_kind:
+            command += f" --kind {job_kind}"
+        if job_topic:
+            command += f" --topic {job_topic}"
+        if job_event:
+            command += f" --event {job_event}"
+        return {
+            "intent": "list_jobs",
+            "answer": answer,
+            "data": data,
+            "command": command,
         }
 
     derived = list_derived_queries(conn)

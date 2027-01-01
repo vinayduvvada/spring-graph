@@ -4,6 +4,13 @@ All notable changes to spring-graph are recorded here. The format follows Keep a
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
+### Added
+
+- Scheduled jobs and event listeners as first class graph nodes. `@Scheduled` methods record cron, zone, fixed rate or delay, initial delay, and time unit, `@EventListener` and `@TransactionalEventListener` methods record their event types, SpEL condition, and transaction phase, and `@KafkaListener` consumers record topics, topic pattern, consumer group, and concurrency. Class-level `@KafkaListener` applies to its `@KafkaHandler` methods, and `@Schedules` and `@KafkaListeners` containers expand to one job per nested annotation. Jobs link to their containing bean, event type, and Kafka topics, which are nodes of their own. Surfaced in the new `jobs` CLI command (with `--kind`, `--topic`, and `--event` filters), the `ask` router, graph stats, the graph UI, and the new `list_jobs` MCP tool, which brings the server to twelve tools.
+- Graph database auto-discovery. Query commands and the MCP server find `.springgraph/springgraph.db` in the current directory, then parent directories, then a single scanned subfolder, so scanning a subfolder and then running `spring-graph ui` from its parent works without `--db`. When nothing is found, or two scanned subfolders make the choice ambiguous, the error lists every location searched. `--db` and `SPRING_GRAPH_DB` still win, and the CLI now honors `SPRING_GRAPH_DB` as documented.
+
 ## [0.3.0] - 2026-12-22
 
 ### Added

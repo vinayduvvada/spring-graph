@@ -1,6 +1,6 @@
 # CLI reference
 
-All commands run against the graph in the current directory (`.springgraph/springgraph.db`), unless you pass `--db <path>` before the command, or set `SPRING_GRAPH_DB`. Every command accepts `--json` for machine-readable output.
+All commands run against the graph named by `--db <path>` or `SPRING_GRAPH_DB` when either is set. Otherwise the database is auto-discovered: `.springgraph/springgraph.db` in the current directory, then in parent directories, then in a single scanned subfolder. Scanning a subfolder and then running a query from its parent works with no `--db`. When nothing is found, or two scanned subfolders make the choice ambiguous, the error lists every location searched. Every command accepts `--json` for machine-readable output.
 
 ```text
 spring-graph [--db <path>] <command> [options]
@@ -21,9 +21,9 @@ Scan a repo and build the graph. Scans are deterministic and rebuild from scratc
 $ spring-graph scan tests/fixtures/demo-app
 Scanned 15 files.
 Graph written to tests/fixtures/demo-app/.springgraph/springgraph.db
-Nodes: 92, edges: 59
+Nodes: 92, edges: 61
 Endpoints: 5, entities: 4, tables: 4, beans: 3
-Security rules: 3, migrations: 1, derived queries: 1
+Security rules: 3, migrations: 1, derived queries: 1, jobs: 1
 ```
 
 ## endpoints
@@ -160,6 +160,21 @@ OrderRepository.findByStatus
   src/main/java/com/example/bookstore/repository/OrderRepository.java:13
 ```
 
+## jobs
+
+```bash
+spring-graph jobs [--kind <kind>] [--topic <name>] [--event <name>]
+```
+
+List scheduled jobs and listeners: `@Scheduled` methods with cron, zone, fixed rate or delay, and initial delay, `@EventListener` and `@TransactionalEventListener` methods with their event types, condition, and transaction phase, and `@KafkaListener` consumers with topics, topic pattern, and consumer group. Class-level `@KafkaListener` applies to its `@KafkaHandler` methods, and `@Schedules` or `@KafkaListeners` containers expand to one entry per nested annotation. The `--kind` filter accepts `scheduled`, `event`, `transactional`, and `kafka`. With `--json`, each entry carries the full structured fields, such as `cron`, `event_types`, `topics`, and `group_id`.
+
+```text
+$ spring-graph jobs
+OrderService.nightlyReport [scheduled]
+  cron '0 0 2 * * *'
+  src/main/java/com/example/bookstore/service/OrderService.java:42
+```
+
 ## ui
 
 ```bash
@@ -171,7 +186,7 @@ Export an interactive graph viewer as one self-contained HTML file. Without `--o
 ```text
 $ spring-graph ui --open
 UI written to .springgraph/spring-graph.html
-Nodes: 92, edges: 59, layers: 11
+Nodes: 92, edges: 58, layers: 15
 Open the file in a browser. It works offline.
 ```
 
@@ -181,13 +196,13 @@ Open the file in a browser. It works offline.
 spring-graph stats
 ```
 
-Counts for the graph: files scanned, nodes, edges, endpoints, entities, tables, beans, security rules, migrations, derived queries.
+Counts for the graph: files scanned, nodes, edges, endpoints, entities, tables, beans, security rules, migrations, derived queries, jobs.
 
 ```text
 $ spring-graph stats
 files: 15
 nodes: 92
-edges: 59
+edges: 61
 endpoints: 5
 entities: 4
 tables: 4
@@ -195,6 +210,7 @@ beans: 3
 security_rules: 3
 migrations: 1
 derived_queries: 1
+jobs: 1
 ```
 
 ## search
@@ -229,6 +245,7 @@ Questions it answers:
 - Who injects a bean: `spring-graph ask "who injects passwordEncoder"`
 - List something: `spring-graph ask "list migrations"`, `spring-graph ask "list beans"`
 - Derived queries: `spring-graph ask "list derived queries"`, `spring-graph ask "what does findByStatus query"`, `spring-graph ask "which derived queries touch table orders"`
+- Jobs and listeners: `spring-graph ask "what scheduled jobs are there"`, `spring-graph ask "who consumes topic orders"`, `spring-graph ask "who listens to OrderPlaced"`
 
 ## mcp
 

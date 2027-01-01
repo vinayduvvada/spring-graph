@@ -32,6 +32,16 @@ REPOSITORY_BASES = {
     "JpaRepository", "CrudRepository", "PagingAndSortingRepository",
     "ListCrudRepository", "ListPagingAndSortingRepository", "Repository",
 }
+JOB_ANNOTATIONS = {
+    "Scheduled": "scheduled",
+    "EventListener": "listener",
+    "TransactionalEventListener": "transactional_listener",
+    "KafkaListener": "kafka_listener",
+}
+JOB_CONTAINER_ANNOTATIONS = {
+    "Schedules": "Scheduled",
+    "KafkaListeners": "KafkaListener",
+}
 SECURITY_ACTIONS = {
     "permitAll", "authenticated", "denyAll", "hasRole", "hasAuthority",
     "hasAnyRole", "hasAnyAuthority", "anonymous", "fullyAuthenticated",
@@ -481,6 +491,131 @@ def _annotation_string(annotations, name, key="name"):
     return None
 
 
+def _expand_job_annotations(annotations, decl_node, source: bytes):
+    """Return job annotation dicts, expanding container annotations.
+
+    Repeatable containers such as @Schedules and @KafkaListeners hold
+    nested annotations that the flat annotation list does not surface,
+    so each nested annotation becomes its own job entry.
+    """
+    expanded = []
+    for annotation in annotations:
+        name = annotation["name"]
+        if name in JOB_ANNOTATIONS:
+            expanded.append(annotation)
+        elif name in JOB_CONTAINER_ANNOTATIONS:
+            inner_name = JOB_CONTAINER_ANNOTATIONS[name]
+            container = _annotation_node(decl_node, source, name)
+            if container is None:
+                continue
+            for nested in jp.find_all(container, "annotation"):
+                if nested is container:
+                    continue
+                if jp._annotation_name(nested, source) != inner_name:
+                    continue
+                args = jp.annotation_arguments(nested, source)
+                expanded.append({"name": inner_name,
+                                 "named": args["named"],
+                                 "positional": args["positional"]})
+    return expanded
+
+
+def _annotation_values(annotation: dict, *keys: str) -> list:
+    """Return raw values for the first present key, or positional values."""
+    named = annotation.get("named", {})
+    for key in keys:
+        if key in named:
+            return [named[key]]
+    return list(annotation.get("positional", []))
+
+
+def _string_values(value) -> list[str]:
+    """Return string contents from a scalar or array annotation value."""
+    if isinstance(value, str):
+        literals = _string_literals("{" + value + "}") \
+            if value.strip().startswith("{") else None
+        if literals is not None:
+            return literals
+        return [value] if value else []
+    if value is None or isinstance(value, bool):
+        return []
+    return [str(value)]
+
+
+def _class_literal_names(value) -> list[str]:
+    """Return simple class names from class literal annotation values."""
+    names = []
+    items = value if isinstance(value, list) else [value]
+    for item in items:
+        for match in re.findall(r"([\w.]+)\.class\b", str(item)):
+            names.append(match.split(".")[-1])
+    return names
+
+
+def _is_constant_ref(value: str) -> bool:
+    """Return True for a constant reference like Topics.ORDERS."""
+    return bool(re.fullmatch(r"[A-Za-z_][\w]*(\.[A-Z_][\w]*)+", value)) \
+        and "${" not in value
+
+
+def _rate_text(value, time_unit) -> str:
+    """Render a rate or delay, with a unit only for plain numbers."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        unit = (time_unit or "ms").lower()
+        return f"{value} {unit}"
+    return str(value)
+
+
+def _job_description(extra: dict) -> str:
+    """Return a one line human description of a job node."""
+    kind = extra["kind"]
+    if kind == "scheduled":
+        if extra.get("cron"):
+            text = f"cron '{extra['cron']}'"
+            if extra.get("zone"):
+                text += f" zone {extra['zone']}"
+        elif extra.get("fixed_rate") is not None:
+            text = "every " + _rate_text(extra["fixed_rate"],
+                                         extra.get("time_unit"))
+        elif extra.get("fixed_delay") is not None:
+            text = (_rate_text(extra["fixed_delay"],
+                               extra.get("time_unit"))
+                    + " after the previous run finishes")
+        else:
+            text = "scheduled"
+        if extra.get("initial_delay") is not None:
+            text += f", first run after {extra['initial_delay']}"
+        return text
+    if kind in ("listener", "transactional_listener"):
+        events = extra.get("event_types") or []
+        text = "listens for " + (", ".join(events) if events else "events")
+        if kind == "transactional_listener":
+            phase = (extra.get("phase") or "AFTER_COMMIT").lower() \
+                .replace("_", " ")
+            text += f" ({phase})"
+        if extra.get("condition"):
+            text += f" when {extra['condition']}"
+        return text
+    if kind == "kafka_listener":
+        if extra.get("topics") or extra.get("topic_refs"):
+            names = list(extra.get("topics") or []) + \
+                list(extra.get("topic_refs") or [])
+            text = "consumes topics " + ", ".join(names)
+        elif extra.get("topic_pattern"):
+            text = f"consumes topics matching {extra['topic_pattern']}"
+        else:
+            text = "consumes Kafka topics"
+        details = []
+        if extra.get("group_id"):
+            details.append(f"group {extra['group_id']}")
+        if extra.get("concurrency"):
+            details.append(f"concurrency {extra['concurrency']}")
+        if details:
+            text += " (" + ", ".join(details) + ")"
+        return text
+    return kind
+
+
 def _parse_pom(path: Path, rel: str, graph: _Graph):
     """Record build coordinates from a pom.xml file."""
     try:
@@ -830,9 +965,134 @@ def scan_repository(root: Path) -> dict:
                     return True, entity_qn or inner_entity
         return False, None
 
+    def add_job(info, method_name, method_qn, line, annotation,
+                parameters, class_level=False, total_on_method=1,
+                index=0):
+        """Add one job node with edges to its bean, event, and topics."""
+        qualified = info.qualified_name
+        name = annotation["name"]
+        kind = JOB_ANNOTATIONS[name]
+        named = annotation.get("named", {})
+        extra = {
+            "kind": kind,
+            "annotation": name,
+            "class": qualified,
+            "class_name": info.simple,
+            "method": method_name,
+            "schedule": None,
+            "event_type": None,
+            "event_types": [],
+            "event_type_qn": None,
+            "topics": [],
+            "topic_pattern": None,
+            "group_id": None,
+            "condition": None,
+            "phase": None,
+        }
+        if class_level:
+            extra["class_level"] = True
+        event_names: list[str] = []
+        if kind == "scheduled":
+            def sched_value(*keys):
+                for key in keys:
+                    if key in named:
+                        return named[key]
+                return None
+
+            extra["cron"] = sched_value("cron")
+            extra["zone"] = sched_value("zone")
+            extra["fixed_rate"] = sched_value("fixedRate",
+                                              "fixedRateString")
+            extra["fixed_delay"] = sched_value("fixedDelay",
+                                               "fixedDelayString")
+            extra["initial_delay"] = sched_value("initialDelay",
+                                                 "initialDelayString")
+            time_unit = sched_value("timeUnit")
+            extra["time_unit"] = str(time_unit).split(".")[-1] \
+                if time_unit else None
+            for key in ("cron", "fixed_rate", "fixed_delay"):
+                if extra[key] is not None:
+                    extra["schedule"] = str(extra[key])
+                    break
+        elif kind in ("listener", "transactional_listener"):
+            for value in _annotation_values(annotation, "classes",
+                                            "value"):
+                event_names.extend(_class_literal_names(value))
+            if not event_names and parameters:
+                param_type = jp.type_base(parameters[0]["type"])
+                if param_type:
+                    event_names.append(param_type)
+            extra["condition"] = named.get("condition") or None
+            if kind == "transactional_listener":
+                phase = named.get("phase")
+                extra["phase"] = str(phase).split(".")[-1] \
+                    if phase else "AFTER_COMMIT"
+                extra["fallback_execution"] = bool(
+                    named.get("fallbackExecution", False))
+        elif kind == "kafka_listener":
+            topics: list[str] = []
+            topic_refs: list[str] = []
+            for value in _annotation_values(annotation, "topics",
+                                            "value"):
+                for topic in _string_values(value):
+                    if _is_constant_ref(topic):
+                        topic_refs.append(topic)
+                    elif topic not in topics:
+                        topics.append(topic)
+            extra["topics"] = topics
+            if topic_refs:
+                extra["topic_refs"] = topic_refs
+            pattern = named.get("topicPattern")
+            extra["topic_pattern"] = str(pattern) if pattern else None
+            group_id = named.get("groupId")
+            extra["group_id"] = str(group_id) if group_id else None
+            for key, field in (("id", "listener_id"),
+                               ("concurrency", "concurrency"),
+                               ("containerFactory", "container_factory"),
+                               ("clientIdPrefix", "client_id_prefix")):
+                if named.get(key) is not None:
+                    extra[field] = str(named[key])
+            if parameters:
+                extra["payload_type"] = parameters[0]["type"] or None
+        if event_names:
+            extra["event_types"] = event_names
+            extra["event_type"] = event_names[0]
+            resolved = resolve_type(event_names[0], info)
+            extra["event_type_qn"] = resolved
+        extra["description"] = _job_description(extra)
+        job_qn = method_qn if total_on_method == 1 else \
+            f"{method_qn}#{name}[{index}]"
+        job_node = graph.add_node("job", job_qn, method_name, info.rel,
+                                  line, extra)
+        job_id = job_node["id"]
+        if method_qn != qualified:
+            graph.add_edge(_node_id("method", method_qn), job_id,
+                           "has_job")
+        graph.add_edge(job_id, _node_id("class", qualified),
+                       "declared_in")
+        for event_name in event_names:
+            event_qn = resolve_type(event_name, info)
+            if event_qn is not None:
+                event_info = by_qn.get(event_qn)
+                if event_info is not None:
+                    event_classes_pending[event_qn] = event_info
+                graph.add_edge(job_id, _node_id("class", event_qn),
+                               "listens_to", {"event": event_name})
+            else:
+                target = info.import_map.get(event_name, event_name)
+                graph.add_edge(job_id, _node_id("class", target),
+                               "listens_to",
+                               {"event": event_name, "unresolved": True})
+        for topic in extra["topics"]:
+            graph.add_node("topic", topic, topic, info.rel, line,
+                           {"placeholder": "${" in topic})
+            graph.add_edge(job_id, _node_id("topic", topic), "consumes")
+        return job_node
+
     endpoints: list[dict] = []
     security_rules: list[dict] = []
     calls_pending: list[tuple] = []
+    event_classes_pending: dict[str, _ClassInfo] = {}
 
     for info in classes:
         source = info.source
@@ -843,8 +1103,14 @@ def scan_repository(root: Path) -> dict:
         has_endpoint = any(
             any(name in MAPPING_ANNOTATIONS for name in method["annotation_names"])
             for method in info.methods)
-        has_job = any(
-            any(name in ("Scheduled", "EventListener")
+        class_job_annotations = _expand_job_annotations(
+            info.info["annotations"], info.node, source)
+        class_kafka = [item for item in class_job_annotations
+                       if item["name"] == "KafkaListener"]
+        has_job = bool(class_kafka) or any(
+            any(name in JOB_ANNOTATIONS
+                or name in JOB_CONTAINER_ANNOTATIONS
+                or name == "KafkaHandler"
                 for name in method["annotation_names"])
             for method in info.methods)
         has_bean = any("Bean" in method["annotation_names"]
@@ -1067,27 +1333,26 @@ def scan_repository(root: Path) -> dict:
                 })
                 graph.add_edge(endpoint_node["id"], method_id, "handles")
 
-            if "Scheduled" in method_annotations or "EventListener" in method_annotations:
-                if "Scheduled" in method_annotations:
-                    sched_ann = jp.get_annotation(method["node"], source,
-                                                  "Scheduled")
-                    schedule = None
-                    if sched_ann is not None:
-                        named = sched_ann["named"]
-                        for key in ("cron", "fixedRateString", "fixedDelayString",
-                                    "fixedRate", "fixedDelay"):
-                            if key in named:
-                                schedule = str(named[key])
-                                break
-                        if schedule is None and sched_ann["positional"]:
-                            schedule = str(sched_ann["positional"][0])
-                    job_kind = "scheduled"
-                else:
-                    schedule = None
-                    job_kind = "listener"
-                graph.add_node("job", method_qn, method["name"], info.rel,
-                               method["line"],
-                               {"schedule": schedule, "kind": job_kind})
+            job_annotations = _expand_job_annotations(
+                method["annotations"], method["node"], source)
+            if class_kafka and "KafkaHandler" in method_annotations \
+                    and not any(item["name"] == "KafkaListener"
+                                for item in job_annotations):
+                job_annotations = job_annotations + class_kafka
+                for index, annotation in enumerate(job_annotations):
+                    add_job(info, method["name"], method_qn,
+                            method["line"], annotation,
+                            method["parameters"],
+                            class_level=annotation in class_kafka,
+                            total_on_method=len(job_annotations),
+                            index=index)
+            else:
+                for index, annotation in enumerate(job_annotations):
+                    add_job(info, method["name"], method_qn,
+                            method["line"], annotation,
+                            method["parameters"],
+                            total_on_method=len(job_annotations),
+                            index=index)
 
             if "Bean" in method_annotations and "Configuration" in class_annotations:
                 bean_ann = jp.get_annotation(method["node"], source, "Bean")
@@ -1154,6 +1419,15 @@ def scan_repository(root: Path) -> dict:
                     graph.add_edge(method_id, _node_id("table", table),
                                    "queries_table",
                                    {"derived_query": method["name"]})
+
+        if class_kafka and not any(
+                "KafkaHandler" in method["annotation_names"]
+                or "KafkaListener" in method["annotation_names"]
+                for method in info.methods):
+            for index, annotation in enumerate(class_kafka):
+                add_job(info, info.simple, qualified, info.info["line"],
+                        annotation, [], class_level=True,
+                        total_on_method=len(class_kafka), index=index)
 
         for constructor in info.constructors:
             for param in constructor["parameters"]:
@@ -1359,6 +1633,19 @@ def scan_repository(root: Path) -> dict:
                             "id": rule_node["id"], "pattern": pattern,
                             "methods": methods,
                         })
+
+    for event_qn in sorted(event_classes_pending):
+        event_info = event_classes_pending[event_qn]
+        graph.add_node(
+            "class", event_qn, event_info.simple, event_info.rel,
+            event_info.info["line"],
+            {"annotations": list(event_info.annotations),
+             "superclass": resolve_type(event_info.info["superclass"],
+                                        event_info)
+             if event_info.info["superclass"] else None,
+             "interfaces": [resolve_type(name, event_info) or name
+                            for name in event_info.info["interfaces"]],
+             "transactional": "Transactional" in event_info.annotations})
 
     for caller_id, target_qn, callee_name in calls_pending:
         callee_qn = f"{target_qn}.{callee_name}"

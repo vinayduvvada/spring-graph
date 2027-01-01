@@ -41,7 +41,7 @@ spring-graph scan . --db /tmp/myapp.db
 spring-graph --db /tmp/myapp.db endpoints
 ```
 
-Every query command accepts the same global `--db` flag, and the MCP server reads `SPRING_GRAPH_DB` when it is set.
+Every query command accepts the same global `--db` flag, and `SPRING_GRAPH_DB` names the database for both the CLI and the MCP server. Without either, query commands auto-discover `.springgraph/springgraph.db` from the current directory, then parent directories, then a single scanned subfolder. If two subfolders were scanned, the command lists both and asks for `--db` instead of guessing.
 
 ## Ask your first questions
 
@@ -50,6 +50,7 @@ spring-graph endpoints
 spring-graph trace GET /api/orders
 spring-graph table orders
 spring-graph security
+spring-graph jobs
 spring-graph ask "which endpoints touch table orders"
 ```
 
@@ -69,9 +70,9 @@ Expected output:
 ```text
 Scanned 15 files.
 Graph written to tests/fixtures/demo-app/.springgraph/springgraph.db
-Nodes: 92, edges: 59
+Nodes: 92, edges: 61
 Endpoints: 5, entities: 4, tables: 4, beans: 3
-Security rules: 3, migrations: 1, derived queries: 1
+Security rules: 3, migrations: 1, derived queries: 1, jobs: 1
 ```
 
 ```text

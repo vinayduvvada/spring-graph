@@ -48,7 +48,7 @@ spring-graph ui --open
 
 The `ui` command exports one self-contained HTML file with an interactive layered graph: click nodes for details, filter by layer, search, and trace an endpoint to its tables. It works offline with no server. See [UI views](docs/ui-views.md), including the roadmap for UML, component, sequence, and lifecycle views.
 
-Scan once, then query as much as you like. The graph lives at `.springgraph/springgraph.db` inside the scanned repo.
+Scan once, then query as much as you like. The graph lives at `.springgraph/springgraph.db` inside the scanned repo. Query commands find it automatically from the scanned directory, a parent directory, or a parent of a single scanned subfolder, so scanning a subfolder and then running `spring-graph ui` from its parent works without `--db`.
 
 ## Documentation
 
@@ -56,7 +56,7 @@ Full docs live in [`docs/`](docs/index.md):
 
 - [Getting started](docs/getting-started.md): install, first scan, first questions.
 - [CLI reference](docs/cli-reference.md): every command, with flags and real example output.
-- [MCP reference](docs/mcp-reference.md): the eleven MCP tools, their parameters, and client setup.
+- [MCP reference](docs/mcp-reference.md): the twelve MCP tools, their parameters, and client setup.
 - [Architecture](docs/architecture.md): how the parser, graph store, and query layer fit together.
 - [UI views](docs/ui-views.md): the offline HTML graph viewer and the future UML and lifecycle view roadmap.
 
@@ -68,9 +68,9 @@ The repo ships a small synthetic bookstore app under `tests/fixtures/demo-app/`.
 $ spring-graph scan tests/fixtures/demo-app
 Scanned 15 files.
 Graph written to tests/fixtures/demo-app/.springgraph/springgraph.db
-Nodes: 92, edges: 59
+Nodes: 92, edges: 61
 Endpoints: 5, entities: 4, tables: 4, beans: 3
-Security rules: 3, migrations: 1, derived queries: 1
+Security rules: 3, migrations: 1, derived queries: 1, jobs: 1
 ```
 
 Ask questions:
@@ -127,6 +127,7 @@ The parser is deterministic tree-sitter Java, plus config and migration parsing:
 - **Security**: `SecurityFilterChain` beans with `requestMatchers` chains (including the lambda style), `@PreAuthorize` and `@Secured` on methods. Rules are matched to endpoints with Ant-style patterns, and each endpoint is shown under its most specific matching rule, which mirrors how Spring applies the first matching rule. Rules inside an if/else branch record the branch condition, so a prod/dev split on `matchesProfiles("prod")` shows as `prod only` for the then branch and `not prod` for the else branch.
 - **Config**: `application.properties` and `application.yml`, including profile variants. Secret values (any key containing password, secret, key, or token) are stored as `<redacted>`.
 - **Migrations**: Flyway SQL (`CREATE TABLE`, `ALTER TABLE`, `CREATE INDEX`, `DROP TABLE`) and Liquibase XML/YAML changelogs (`createTable`, `addColumn`, `dropTable`), in version order.
+- **Jobs and listeners**: `@Scheduled` methods with cron, zone, fixed rate or delay, and initial delay (including `@Schedules`), `@EventListener` and `@TransactionalEventListener` methods with their event types, condition, and transaction phase, and `@KafkaListener` consumers with topics, topic pattern, and consumer group, including class-level listeners with `@KafkaHandler` methods. Each job links to its containing bean, its event type, and its Kafka topics.
 - **Build**: `pom.xml` and `build.gradle` (group, artifact, version, Spring Boot version, Java version, key dependencies).
 
 ## CLI reference
@@ -142,6 +143,7 @@ spring-graph entities              list entities and their tables
 spring-graph security              list security rules and their endpoints
 spring-graph migrations            list migrations and the tables they change
 spring-graph derived-queries       list derived queries and the columns they touch
+spring-graph jobs [--kind K]       list scheduled jobs and event or Kafka listeners
 spring-graph stats                 counts: files, nodes, edges, endpoints, tables
 spring-graph search <text>         full-text search over the graph
 spring-graph ask "<question>"      answer a common question in plain language
@@ -155,7 +157,7 @@ spring-graph --version             print the version
 
 ## MCP server
 
-The server speaks MCP over stdio and exposes eleven tools, each returning JSON:
+The server speaks MCP over stdio and exposes twelve tools, each returning JSON:
 
 | Tool | Answers |
 | --- | --- |
@@ -167,6 +169,7 @@ The server speaks MCP over stdio and exposes eleven tools, each returning JSON:
 | `list_entities` | Which entities exist and their tables |
 | `security_rules` | Which endpoints are public and which are secured |
 | `list_derived_queries` | Which derived queries exist and which columns they touch |
+| `list_jobs` | Which scheduled jobs, event listeners, and Kafka consumers exist |
 | `list_migrations` | Which migrations exist and what they change |
 | `search_graph` | Full-text search over the graph |
 | `graph_stats` | Overview counts |
@@ -191,7 +194,7 @@ Or add this to your MCP config:
 }
 ```
 
-The server uses the graph in the current directory (`.springgraph/springgraph.db`), or the path in `SPRING_GRAPH_DB`. Run `spring-graph scan` first, then start the agent in the same directory.
+The server uses the graph named by `SPRING_GRAPH_DB` when set, and otherwise auto-discovers `.springgraph/springgraph.db` from the current directory, a parent directory, or a single scanned subfolder. Run `spring-graph scan` first.
 
 ### Cursor, Codex, Gemini CLI
 
@@ -220,7 +223,7 @@ graph (SQLite + FTS5, .springgraph/springgraph.db)
     |       |
     |       +--> cli (spring-graph)
     |       |
-    |       +--> mcp_server (FastMCP, stdio, 11 tools)
+    |       +--> mcp_server (FastMCP, stdio, 12 tools)
     |
     +--> skill (SKILL.md, installed per agent)
 ```

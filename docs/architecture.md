@@ -15,7 +15,7 @@ graph (SQLite + FTS5, .springgraph/springgraph.db)
     |       |
     |       +--> cli (spring-graph)
     |       |
-    |       +--> mcp_server (FastMCP, stdio, 11 tools)
+    |       +--> mcp_server (FastMCP, stdio, 12 tools)
     |
     +--> skill (SKILL.md, installed per agent)
 ```
@@ -31,13 +31,13 @@ graph (SQLite + FTS5, .springgraph/springgraph.db)
 | `graph.py` | SQLite store: nodes, edges, FTS5 search |
 | `query.py` | Trace, table users, security matching, bean injectors, `ask` router |
 | `cli.py` | The `spring-graph` command line |
-| `mcp_server.py` | MCP server over stdio, eleven tools |
+| `mcp_server.py` | MCP server over stdio, twelve tools |
 | `skill.py` | Skill installation into agent skill directories |
 | `ui.py` | Offline HTML graph viewer export with deterministic layered layout |
 
 ## What the graph contains
 
-Node kinds include class, endpoint, method, repository, entity, table, bean, security_rule, migration, config, job (for `@Scheduled` methods), and derived_query (for Spring Data derived query methods). Edge kinds include:
+Node kinds include class, endpoint, method, repository, entity, table, bean, security_rule, migration, config, job (for `@Scheduled`, `@EventListener`, `@TransactionalEventListener`, and `@KafkaListener` methods), topic (for Kafka topics), and derived_query (for Spring Data derived query methods). Edge kinds include:
 
 - `calls`: a method calls another method.
 - `injects`: a class injects a bean, through a constructor parameter or an `@Autowired` field.
@@ -48,7 +48,10 @@ Node kinds include class, endpoint, method, repository, entity, table, bean, sec
 - `secured_by`: an endpoint is covered by a security rule.
 - `creates`, `alters`, `drops`: a migration changes a table.
 - `has_derived_query`: a repository method is a derived query.
-- `declared_in`: a derived query is declared in a repository.
+- `declared_in`: a derived query is declared in a repository, and a job is declared in its containing bean class.
+- `has_job`: a method carries a job or listener annotation.
+- `listens_to`: an event listener handles an event type, unresolved when the event class is outside the repo.
+- `consumes`: a Kafka listener consumes a topic.
 - `queries_entity` and `queries_table`: a derived query reads an entity or table.
 
 Injection edges resolve only when the target type is defined in the repo. Otherwise the edge is recorded as unresolved, never guessed. Method calls resolve through fields, parameters, and locals where possible. Calls through reflection, lambdas passed as arguments, and dynamic proxies are recorded as unresolved.
@@ -59,7 +62,7 @@ Node ids are a hash of kind plus qualified name (for endpoints, method plus path
 
 ## Storage
 
-The graph is two SQLite tables (`nodes`, `edges`) plus an FTS5 table for search. The default database is `.springgraph/springgraph.db` inside the scanned repo, overridable with `--db` or `SPRING_GRAPH_DB`. SQLite is single-writer, which fits a local tool, but do not point two writers at one database file.
+The graph is two SQLite tables (`nodes`, `edges`) plus an FTS5 table for search. The default database is `.springgraph/springgraph.db` inside the scanned repo, overridable with `--db` or `SPRING_GRAPH_DB`. Query commands auto-discover it from the current directory, parent directories, or a single scanned subfolder, and list what was searched when none is found. SQLite is single-writer, which fits a local tool, but do not point two writers at one database file.
 
 ## Security matching
 
@@ -68,6 +71,10 @@ Security rules come from `SecurityFilterChain` beans and method annotations (`@P
 ## Derived queries
 
 Repository methods without `@Query` and without a body are parsed as Spring Data derived queries. The subject carries the action (`find`, `count`, `exists`, `delete`, and their synonyms), `Distinct`, and `Top` or `First` limits. The predicate is resolved against the entity property tree, so nested paths (`customer.email`), embedded properties, superclass properties, and collection traversal resolve to real fields and columns, while property names that contain connector or operator words (`brand`, `login`, `origin`) still parse correctly. An underscore forces traversal, as in `findByCustomer_Email`. Operators, `IgnoreCase`, `AllIgnoreCase`, and `OrderBy` sort clauses are recorded, and method parameters are bound to conditions in declaration order, skipping `Pageable` and `Sort`. A property that does not resolve is marked unresolved instead of guessed.
+
+## Jobs and listeners
+
+`@Scheduled` methods record cron, zone, fixed rate or delay, initial delay, and time unit, with placeholder values kept as written. `@Schedules` and `@KafkaListeners` containers expand to one job per nested annotation. Event listeners record every event type from `classes` or `value`, or the parameter type when no class is named, plus the SpEL condition; transactional listeners also record the transaction phase (default `AFTER_COMMIT`) and `fallbackExecution`. Kafka listeners record topics as topic nodes, the topic pattern, consumer group, and concurrency; a class-level `@KafkaListener` applies to its `@KafkaHandler` methods. Constant references such as `Topics.ORDERS` are recorded as references, not resolved to a guessed topic name. Composed meta-annotations are not expanded.
 
 ## Config and secrets
 

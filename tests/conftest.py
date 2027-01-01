@@ -14,6 +14,13 @@ from spring_graph.graph import build_db, node_id, open_db
 
 FIXTURE_ROOT = Path(__file__).parent / "fixtures" / "demo-app"
 
+
+@pytest.fixture(autouse=True)
+def _clean_db_env(monkeypatch):
+    # The CLI and MCP server honor SPRING_GRAPH_DB, and the MCP run
+    # tests set it directly, so isolate every test from it.
+    monkeypatch.delenv("SPRING_GRAPH_DB", raising=False)
+
 JAVA = "src/main/java/com/example/bookstore"
 
 

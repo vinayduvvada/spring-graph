@@ -12,7 +12,7 @@ spring-graph ui --out graph.html
 
 The graph view shows endpoints, controllers, services, repositories,
 derived queries, entities, tables, beans, components, security rules,
-migrations, jobs, config, methods, and classes as layered columns.
+migrations, jobs, Kafka topics, config, methods, and classes as layered columns.
 Click a node for its file, qualified name, connections, and graph
 data. Use search, layer filters, pan, and zoom to narrow a large
 graph. Choose an endpoint in the trace picker to highlight its path
